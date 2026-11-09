@@ -740,33 +740,49 @@
 /*  SHRINE - rendered in Blender, composited by WebGL, cards in CSS 3D (reel.js) */
 /* ====================================================================== */
 
-/* the render is 16:9; the edges fade into the dark. The cards may reach past the stage. */
-/* vyska = okno bez titulku, tlacitek a okraju odhaleni (~310 px) - jinak tlacitka spadnou pod okraj */
+/* Svatyne pres celou obrazovku (rozhodnuti uzivatele): oblast karet vyplni cele odhaleni,
+   titulek a tlacitka lezi nad ni. Scena je 16:9 "cover" - vzdy cele okno, nikdy natazena,
+   prebytek se orizne. Rozmery jsou v jednotkach kontejneru (cqw / cqh), ne 100vw (posuvnik). */
+.reveal:has(.sx-stage) .reveal-inner {
+  position: relative; height: 100%; max-height: 100%; padding: 18px 0 20px;
+  display: flex; flex-direction: column; justify-content: space-between;
+  overflow: visible; pointer-events: none;
+}
+.reveal:has(.sx-stage) .reveal-inner > :not(.reveal-cards) { position: relative; z-index: 6; pointer-events: auto; }
+.reveal:has(.sx-stage) .reveal-inner > h3 { margin: 0; text-shadow: 0 2px 12px rgba(0,0,0,.8); }
+/* tlacitka nad svetlou podlahou: tmavy podklad, jinak by zmizela */
+.reveal:has(.sx-stage) .reveal-foot .ghost-btn { background: rgba(6,11,17,.72); backdrop-filter: blur(6px); }
+/* slunce paprsku presahuje scenu - clip (ne hidden) nezaklada scroll kontejner */
+.reveal-cards:has(.sx-stage) {
+  position: absolute; inset: 0; z-index: 1; margin: 0; overflow: clip;
+  container-type: size; pointer-events: auto;
+}
 .sx-stage {
-  height: auto; aspect-ratio: 16 / 9; width: min(100%, calc(min(100vh - 310px, 720px) * 16 / 9)); margin: 0 auto;
+  /* centrovani okraji, ne transformaci: otres (is-hit / is-quake) animuje transform
+     a na tu chvili by scena uskocila doprava dolu */
+  position: absolute; left: 50%; top: 50%;
+  width: max(100cqw, 177.78cqh); height: max(100cqh, 56.25cqw);
+  margin-left: calc(max(100cqw, 177.78cqh) / -2); margin-top: calc(max(100cqh, 56.25cqw) / -2);
   background: transparent; overflow: visible;
   perspective: var(--persp, 1400px); perspective-origin: 50% 46%;
 }
-/* slunce paprsku presahuje scenu do sirky okna - oriznout ho ma oblast karet, jinak by
-   natahlo odhaleni o ~1600 px prazdneho scrollovani (overflow: clip nezaklada scroll kontejner) */
-.reveal-cards:has(.sx-stage) { position: relative; overflow: clip; }
 /* po otevreni 1 bedny: cedule by jen opakovala jmeno z karty; detail a tvoje skiny lezi
-   ve spodku sceny (ta uz je tma) - pod ni by odsunuly tlacitka mimo okno */
-.reveal-cards:has(.sx-stage) { display: grid; grid-template-columns: 100%; grid-template-rows: 1fr auto auto; }
-.reveal-cards:has(.sx-stage) > .reel-host { grid-row: 1 / -1; grid-column: 1; }
+   ve spodku sceny nad tlacitky (posledni radek gridu je misto pro ne) */
+.reveal-cards:has(.sx-stage) { display: grid; grid-template-columns: 100%; grid-template-rows: 1fr auto auto 64px; }
+.reveal-cards:has(.sx-stage) > .reel-host { grid-row: 1 / -1; grid-column: 1; position: relative; }
 .reveal-cards:has(.sx-stage) > .reel-banner { display: none; }
 .reveal-cards:has(.sx-stage) > .detail-open-btn { grid-row: 2; grid-column: 1; justify-self: center; z-index: 5; margin: 0 0 10px; }
-.reveal-cards:has(.sx-stage) > .skins-owned { grid-row: 3; grid-column: 1; z-index: 5; justify-self: center; width: auto; max-width: 90%; margin: 0 0 3%; }
+.reveal-cards:has(.sx-stage) > .skins-owned { grid-row: 3; grid-column: 1; z-index: 5; justify-self: center; width: auto; max-width: 90%; margin: 0 0 12px; }
 /* karta a slunce se pro ne posunou nahoru */
 .sx-world, .sx-sun { transition: top .6s cubic-bezier(.2, .8, .2, 1); }
 .reveal-cards:has(.skins-owned, .detail-open-btn) .sx-world,
-.reveal-cards:has(.skins-owned, .detail-open-btn) .sx-sun { top: 36%; }
+.reveal-cards:has(.skins-owned, .detail-open-btn) .sx-sun { top: 42%; }
 .sx-canvas {
   position: absolute; inset: 0; width: 100%; height: 100%; display: block; z-index: 0;
   cursor: grab; touch-action: none;
-  -webkit-mask-image: linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent), linear-gradient(0deg, transparent, #000 10%, #000 90%, transparent);
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 5%, #000 95%, transparent), linear-gradient(0deg, transparent, #000 5%, #000 95%, transparent);
   -webkit-mask-composite: source-in;
-          mask-image: linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent), linear-gradient(0deg, transparent, #000 10%, #000 90%, transparent);
+          mask-image: linear-gradient(90deg, transparent, #000 5%, #000 95%, transparent), linear-gradient(0deg, transparent, #000 5%, #000 95%, transparent);
           mask-composite: intersect;
 }
 .sx-canvas:active { cursor: grabbing; }
@@ -785,7 +801,9 @@
   transform-style: preserve-3d; transform-origin: 0 0;
 }
 .sx-hint {
-  position: absolute; left: 0; right: 0; bottom: 6%; z-index: 4; pointer-events: none;
+  /* nad tlacitky ve viditelne casti okna - scena (cover) muze presahovat spodek okna */
+  position: absolute; left: 0; right: 0; bottom: calc((100% - 100cqh) / 2 + 84px); z-index: 4; pointer-events: none;
+  text-shadow: 0 1px 8px rgba(0,0,0,.9);
   text-align: center; font-size: 12px; font-weight: 600; letter-spacing: .24em; text-transform: uppercase;
   color: rgba(230, 236, 245, .7); opacity: 0; transition: opacity .5s ease;
 }
