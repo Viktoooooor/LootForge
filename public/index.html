@@ -8,7 +8,10 @@
 <link rel="stylesheet" href="app.css">
 <link rel="stylesheet" href="reel.css">
 </head>
-<body>
+<body class="boot-open">
+
+<!-- the Forge as a live scene behind the connection screen and the app (reel.js Backdrop) -->
+<div class="backdrop" id="backdrop" aria-hidden="true"><canvas></canvas></div>
 
 <!-- connection screen: waiting for the League client -->
 <div class="boot is-searching" id="boot">
@@ -45,6 +48,7 @@
   <button class="tab-btn" data-tab="other">Other <span class="pill" data-count="other">0</span></button>
   <button class="tab-btn" data-tab="shop">Mythic Shop <span class="pill" data-count="shop">-</span></button>
   <button class="tab-btn" data-tab="collection">Collection</button>
+  <button class="tab-btn" data-tab="challenges">Challenges</button>
   <button class="tab-btn" data-tab="session">Stats</button>
   <button class="ghost-btn cleanup-btn" id="cleanup-open" title="Disenchant what you don't need, in bulk">Clean up</button>
   <button class="ghost-btn" id="refresh" title="Reload loot from the client">Refresh</button>
@@ -199,6 +203,47 @@
     <div class="groups" id="grid-collection"><div class="empty">Loading your collection…</div></div>
   </section>
 
+  <section class="panel" data-panel="challenges">
+    <div class="panel-head">
+      <div>
+        <h2>Challenges</h2>
+        <p class="sub">Your challenge progress, read from the client. Titles first: what is still missing and what gets you there fastest.</p>
+      </div>
+      <div class="filters">
+        <button class="ghost-btn" id="ch-reload" title="Load challenges again">Refresh</button>
+      </div>
+    </div>
+    <div class="ch-summary" id="ch-summary"></div>
+    <div class="goals" id="ch-goals"><div class="empty">Loading challenges…</div></div>
+    <h3 class="history-title">All challenges</h3>
+    <div class="filterbar">
+      <input type="search" class="f-search" id="ch-search" data-chf="q" placeholder="Search challenges…" autocomplete="off">
+      <select id="ch-cat" data-chf="cat" title="Category">
+        <option value="">All categories</option>
+        <option value="IMAGINATION">Imagination</option>
+        <option value="EXPERTISE">Expertise</option>
+        <option value="TEAMWORK">Teamwork</option>
+        <option value="VETERANCY">Veterancy</option>
+        <option value="COLLECTION">Collection</option>
+        <option value="LEGACY">Legacy</option>
+      </select>
+      <select id="ch-status" data-chf="status" title="Show">
+        <option value="progress">In progress</option>
+        <option value="all">All</option>
+        <option value="done">Maxed out</option>
+        <option value="titles">With a title</option>
+      </select>
+      <select id="ch-sort" data-chf="sort" title="Sort">
+        <option value="close">Closest to the next level</option>
+        <option value="level">Highest level</option>
+        <option value="rare">Rarest (top %)</option>
+        <option value="name">Name</option>
+      </select>
+      <span class="f-count" id="ch-count"></span>
+    </div>
+    <div class="groups" id="grid-challenges"></div>
+  </section>
+
   <section class="panel" data-panel="session">
     <div class="panel-head">
       <div>
@@ -315,6 +360,17 @@
       <p class="sub">Stored only in this browser.</p>
     </div>
     <section class="set-row">
+      <h3>Opening style</h3>
+      <p>How chests open. Unlocking, rerolling and buying keep their own ceremonies.</p>
+      <div class="style-opts" id="style-opts"></div>
+      <div class="set-key">
+        <button class="ghost-btn" id="style-try-1">Preview 1 chest</button>
+        <button class="ghost-btn" id="style-try-5">Preview 5 chests</button>
+        <button class="ghost-btn" id="style-try-jackpot">Preview a jackpot</button>
+      </div>
+      <p class="set-status">Previews open the simulated test chest. They never touch your account.</p>
+    </section>
+    <section class="set-row">
       <h3>Skin video previews</h3>
       <p>
         Without a key, <b>Video preview</b> opens a SkinSpotlights search on YouTube in a new tab.
@@ -328,6 +384,12 @@
         <button class="ghost-btn" id="yt-key-clear">Remove</button>
       </div>
       <p class="set-status" id="yt-key-status"></p>
+    </section>
+    <section class="set-row">
+      <label class="set-check">
+        <input type="checkbox" id="backdrop-on">
+        <span>Animated background<em>The forge behind the connection screen and the app. Turn it off if your computer struggles.</em></span>
+      </label>
     </section>
     <section class="set-row">
       <label class="set-check">

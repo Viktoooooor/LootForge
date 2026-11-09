@@ -6,7 +6,9 @@
  * given away early. Needs neither the client nor the server.
  */
 
-const { createEnv, suite, sleep } = require('./harness');
+const fs = require('fs');
+const path = require('path');
+const { createEnv, suite, sleep, PUBLIC } = require('./harness');
 
 const t = suite('animace');
 const env = createEnv();
@@ -38,6 +40,8 @@ const timed = async (fn) => { const t0 = Date.now(); await fn(); return Date.now
   t.ok((strip.innerHTML.match(/class="rface /g) || []).length === 58, 'vsech 58 dlazdic ukazuje nejdriv jen raritu');
   t.ok((strip.innerHTML.match(/class="tile-item"/g) || []).length === 1, 'skutecny predmet je schovany jen pod vyherni dlazdici');
   t.ok(/rarity-gem-icons\/ultimate\.png/.test(strip.innerHTML), 'rarita se ukazuje oficialnim drahokamem z klienta');
+  t.ok(kids(stage, 'cine-floor').length === 1, '3D: pod pasem je podlaha');
+  t.ok(rows[0]._q['.reel-strip']._vars['--persp'] && /reel-gloss/.test(rows[0].innerHTML), '3D: buben ma perspektivu a sklo');
   const landedAt = env.log.indexOf('+landed');
   const unveiledAt = env.log.indexOf('+is-unveiled');
   t.ok(landedAt > -1 && unveiledAt > landedAt, 'odhaleni prijde az po dojezdu');
@@ -101,6 +105,7 @@ const timed = async (fn) => { const t0 = Date.now(); await fn(); return Date.now
   t.ok(phases('phase-').join(',') === 'charge,burst,open', `faze: ${phases('phase-').join(' > ')}`);
   t.ok(!/reel-strip/.test(stage.innerHTML), 'zadna ruleta (vysledek se nelosuje)');
   t.ok(stage._q['.unlock-label'].textContent === 'UNLOCKED', 'titulek');
+  t.ok(/class="unlock-spin"[\s\S]*class="unlock-card[\s\S]*class="unlock-back"/.test(stage.innerHTML), '3D: karta se toci jako mince a ma vlastni rub');
 
   // ------------------------------------------------------------------- reroll
   t.section('reroll');
@@ -130,6 +135,10 @@ const timed = async (fn) => { const t0 = Date.now(); await fn(); return Date.now
   t.ok(stage._q['.rr-portal']._q.img.src === result.img, 'portal skonci na vysledku');
   t.ok(stage.classList.contains('is-big'), 'mythic = velky otres');
   t.ok(stage._q['.rr-label'].textContent === 'NEW SKIN', 'titulek rozkvetu');
+  const orbit = kids(stage, 'rr-card');
+  t.ok(orbit.every((c) => /translate3d\(/.test(c.style.transform)), '3D: shardy obihaji v prostoru (translate3d)');
+  t.ok(new Set(orbit.map((c) => c.style.zIndex)).size >= 1 && orbit.every((c) => ['2', '4'].includes(c.style.zIndex)), '3D: pred jadrem / za nim podle hloubky');
+  t.ok(/deg$/.test(stage._vars['--tilt'] || ''), '3D: runy se naklani s obeznou drahou');
 
   // ------------------------------------------- the full artwork when it grows
   t.section('cela kresba pri zvetseni');
@@ -223,6 +232,150 @@ const timed = async (fn) => { const t0 = Date.now(); await fn(); return Date.now
   t.ok(Reel.Motion.fast === true, 'systemove omezeni pohybu zapne rychly rezim, dokud si uzivatel nevybere');
   env.mem['lootforge.fast'] = '0';
   t.ok(Reel.Motion.fast === false, 'volba uzivatele ma prednost pred systemem');
+
+  // -------------------------------------------------- the opening styles
+  t.section('styly otevirani: vault, warp, pack');
+  const cardsOf = (stage) => kids(stage, 'ox-card');
+  const flipOf = (card) => card.children[0];
+  for (const [name, fn, expectPhases] of [
+    ['vault', (d, h) => Reel.vault(d, h), 'drop,charge,burst,cards'],
+    ['warp', (d, h) => Reel.warp(d, h), 'ignite,jump,exit,cards'],
+  ]) {
+    env.mem['lootforge.fast'] = '0';   // an earlier section turned on the system's reduced motion
+    host = env.el();
+    env.log.length = 0;
+    const drops = [drop('A'), drop('B', 'EPIC'), drop('C', 'MYTHIC')];
+    let early = null;
+    const run = fn(drops, host);
+    const st = host.children[0];
+    let watching = true;
+    (function watch() {
+      if (!watching) return;
+      // until the climb starts the glow must stay gold
+      if (!st.classList.contains('phase-charge') && !st.classList.contains('phase-jump')
+        && !st.classList.contains('phase-burst') && !st.classList.contains('phase-exit')
+        && !st.classList.contains('phase-cards')) early = st._vars['--win'];
+      setTimeout(watch, 20);
+    })();
+    const took = await timed(() => run);
+    watching = false;
+    t.ok(phases('phase-').join(',') === expectPhases, `${name}: faze ${phases('phase-').join(' > ')}`);
+    t.ok(early === 'var(--gold)', `${name}: pred stoupanim se rarita neprozradi (${early})`);
+    t.ok(/mythic/.test(st._vars['--glow']), `${name}: stoupani skonci na nejlepsi rarite`);
+    const cs = cardsOf(st);
+    t.ok(cs.length === 3 && cs.every((c) => flipOf(c).classList.contains('is-open') && flipOf(c).classList.contains('is-unveiled')),
+      `${name}: tri karty, vsechny otocene a odkryte`);
+    t.ok(cs.every((c) => /class="rface /.test(flipOf(c).innerHTML) && /class="flip-item"/.test(flipOf(c).innerHTML)), `${name}: nejdriv rarita, pod ni predmet`);
+    t.ok(cs.filter((c) => flipOf(c).classList.contains('is-top')).length === 1, `${name}: prave jeden vyzdvizeny kus`);
+    t.ok(cs.every((c) => /translate3d\(/.test(c.style.transform)), `${name}: karty leti v prostoru`);
+    t.ok(took > 4000 && took < 12000, `${name}: plna delka ${took} ms`);
+    const unveilAt = env.log.indexOf('+is-unveiled');
+    const climbAt = env.log.lastIndexOf('+is-slam');
+    t.ok(climbAt > -1 && unveilAt > climbAt, `${name}: predmet az po vrcholu stoupani`);
+  }
+
+  // the climb steps through every rarity up to the best one
+  host = env.el();
+  env.mem['lootforge.fast'] = '1';
+  env.log.length = 0;
+  await Reel.vault([drop('X', 'ULTIMATE')], host);
+  const tierEl = kids(host.children[0], 'ox-tier')[0];
+  t.ok(tierEl.textContent === 'ULTIMATE' && env.log.filter((x) => x === '+is-slam').length === 5,
+    `stoupani: COMMON > EPIC > LEGENDARY > MYTHIC > ULTIMATE (${env.log.filter((x) => x === '+is-slam').length} kroku)`);
+  t.ok(env.log.includes('+is-breath') && env.log.includes('+is-quake'), 'vzacny drop: zatajeny dech pred poslednim krokem a velky otres');
+  host = env.el();
+  env.log.length = 0;
+  await Reel.vault([drop('Y')], host);
+  t.ok(!env.log.includes('+is-breath') && !env.log.includes('+is-quake'), 'bezny drop: bez dramatu navic');
+
+  // pack: nobody clicks - it tears itself and turns the cards on its own
+  host = env.el();
+  env.log.length = 0;
+  const packDrops = [drop('P1'), drop('P2', 'LEGENDARY'), drop('P3')];
+  const packTook = await timed(() => Reel.pack(packDrops, host));
+  const pst = host.children[0];
+  t.ok(phases('phase-').join(',') === 'float,charge,tear,cards', `pack: faze ${phases('phase-').join(' > ')}`);
+  t.ok(cardsOf(pst).every((c) => flipOf(c).classList.contains('is-unveiled')), 'pack: bez klikani se karty otoci samy');
+  t.ok(env.log.filter((x) => x === '+has-aura').length === 1, 'pack: vzacna karta zari uz rubem nahoru (jen ta)');
+  t.ok(packTook < 9000, `pack: rychle a bez klikani ${packTook} ms`);
+
+  t.section('styly: skip a rychly rezim');
+  env.mem['lootforge.fast'] = '0';
+  for (const [name, fn] of [
+    ['vault', () => Reel.vault(many.slice(0, 5), env.el())],
+    ['warp', () => Reel.warp(many, env.el())],
+    ['pack', () => Reel.pack(many, env.el())],
+  ]) {
+    const p = fn();
+    await sleep(300);
+    Reel.skip();
+    const t0 = Date.now();
+    await p;
+    const after = Date.now() - t0;
+    t.ok(after < 700, `${name}: skip dojede za ${after} ms`);
+  }
+  env.mem['lootforge.fast'] = '1';
+  for (const [name, fn, limit] of [
+    ['vault', () => Reel.vault([drop('F', 'MYTHIC')], env.el()), 3600],
+    ['warp', () => Reel.warp(many.slice(0, 5), env.el()), 4200],
+  ]) {
+    const took = await timed(fn);
+    t.ok(took < limit, `rychle ${name}: ${took} ms (limit ${limit})`);
+  }
+
+  t.section('shrine: predrenderovane video');
+  // the harness has no WebGL2: the shrine must fall back to the reels, quickly
+  env.mem['lootforge.fast'] = '1';
+  host = env.el();
+  env.log.length = 0;
+  const shrineTook = await timed(() => Reel.shrine([drop('S', 'EPIC')], filler, host));
+  t.ok(kids(host.children[0], 'reel-row').length === 1 && env.log.includes('+is-unveiled'),
+    'bez videa (stary build, chybi kodek) se otevre klasickou ruletou');
+  t.ok(shrineTook < 4000, `zaloha nezdrzi: ${shrineTook} ms`);
+  // the timing is not written in reel.js twice: render.py writes it into shrine.json with the frames
+  const reelSrc = fs.readFileSync(path.join(PUBLIC, 'reel.js'), 'utf8');
+  const renderSrc = fs.readFileSync(path.join(PUBLIC, '..', 'scripts', 'shrine', 'render.py'), 'utf8');
+  t.ok(/meta\.finale\.lid/.test(reelSrc) && /meta\.finale\.launch/.test(reelSrc) && /meta\['lid'\] = LID/.test(renderSrc),
+    'okamzik vika a startu karet bere reel.js ze shrine.json (z render.py), ne z vlastnich cisel');
+  const metaFile = path.join(PUBLIC, 'shrine', 'shrine.json');
+  if (fs.existsSync(metaFile)) {
+    const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+    const pyLid = +/^LID = ([\d.]+)/m.exec(renderSrc)[1];
+    const frames = (shot) => +new RegExp(`'${shot}': (\\d+)`).exec(renderSrc)[1];
+    t.ok(meta.finale && meta.finale.lid === pyLid && meta.finale.mouth.length === frames('finale'),
+      `shrine.json sedi s render.py (viko ${meta.finale && meta.finale.lid} s, ${meta.finale && meta.finale.mouth.length} snimku stopy)`);
+    t.ok(meta.chest && meta.chest.atlas && meta.chest.atlas.count === frames('chest') && meta.chest.crop.length === 4,
+      `atlas truhly: ${meta.chest && meta.chest.atlas && meta.chest.atlas.count} otoceni`);
+    t.ok(meta.loop && meta.loop.camera && meta.loop.floor_z > 0, 'kamera smycky pro vlnu po podlaze');
+  } else {
+    t.info('public/shrine/shrine.json chybi (render jeste nebezi do public) - preskakuji');
+  }
+  delete env.mem['lootforge.fast'];
+
+  t.section('vyber stylu');
+  delete env.mem['lootforge.revealStyle'];
+  t.ok(Reel.Style.id === 'reels', 'vychozi styl: klasicke bubny');
+  Reel.Style.id = 'warp';
+  t.ok(env.mem['lootforge.revealStyle'] === 'warp' && Reel.Style.pick() === 'warp', 'volba se ulozi');
+  Reel.Style.id = 'neexistuje';
+  t.ok(Reel.Style.id === 'warp', 'neznamy styl se neulozi');
+  env.mem['lootforge.revealStyle'] = 'rozbite';
+  t.ok(Reel.Style.id === 'reels', 'poskozena volba = vychozi');
+  delete env.mem['lootforge.revealStyle'];
+  delete env.mem['lootforge.fast'];
+
+  t.section('omezeni pohybu');
+  const rootClasses = new Set();
+  global.document.documentElement = { classList: { toggle(c, on) { if (on) rootClasses.add(c); else rootClasses.delete(c); } } };
+  Reel.Motion.fast = false;
+  t.ok(rootClasses.has('motion-full'), 'rychly rezim vypnuty rucne = plne animace i pri systemovem omezeni pohybu');
+  Reel.Motion.fast = true;
+  t.ok(!rootClasses.has('motion-full'), 'rychly rezim zapnuty = CSS omezeni plati');
+  const css = fs.readFileSync(path.join(PUBLIC, 'reel.css'), 'utf8');
+  const reducedBlock = css.slice(css.indexOf('@media (prefers-reduced-motion: reduce)'));
+  const sels = (reducedBlock.match(/^\s*([^{}@\n][^{}]*)\{/gm) || []).join(',').split(',').map((x) => x.replace('{', '').trim()).filter(Boolean);
+  t.ok(sels.length > 5 && sels.every((x) => x.startsWith('html:not(.motion-full)')), `kazde pravidlo omezeni pohybu jde vypnout volbou (${sels.length})`);
+  delete global.document.documentElement;
 
   t.section('zvuk');
   env.mem['lootforge.mute'] = '0';

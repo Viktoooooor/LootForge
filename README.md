@@ -60,6 +60,8 @@ and a browser.
 | **Skin details** | Full, uncropped splash art, chromas (owned ones are ticked, click one to see the model), your other skins for that champion and a video preview by SkinSpotlights. |
 | **Mythic Shop** | Current rotations with images, rarity gems and countdowns. Click any skin or chroma to see its full splash art, and chromas say whether you own the skin they belong to - buying one without it is wasted essence. You can buy with Mythic Essence. |
 | **Collection** | Everything you own: skins, champions, chromas, emotes, icons, wards and Nexus Finishers, with your completion percentage. |
+| **Opening styles** | Pick how chests open: a rendered 3D shrine where the chest blows its lid off in the light of its rarity, 3D reels, a chest that blows its lid off, a hyperspace jump, or a holo pack you tear open and flip card by card. Preview them on the test chest. |
+| **Challenges** | Your challenge progress, plus a plan for the *ARAM God* and *Arena God* titles: the closest level-ups that bring the missing points, and the champions you still need. Read-only. |
 | **Stats** | Chests opened, skin shards per chest, rarity distribution, essence gained and spent, rerolls, unlocks and a history. You can export them to JSON. |
 | **Connection screen** | Waits for the League client with an animated emblem, tells you what to do if the client isn't running, and greets you by your Riot ID once it connects. It comes back if the client closes. |
 | **Live updates** | Open a chest in the client and LootForge refreshes by itself. After a game it tells you what you got (*New loot: +1 Hextech Chest…*), and essence changes flash in the wallet. |
@@ -241,7 +243,7 @@ Releasing a new version: bump `version` in `package.json` and in the footer of
 `npm run build`, and attach the ZIP to a GitHub release tagged `vX.Y.Z`.
 
 ```
-server.js        client discovery, LCU proxy, request guard, collection and shop summaries
+server.js        client discovery, LCU proxy, request guard, collection, challenge and shop summaries
 start.cmd        Windows launcher (from source)
 scripts/
   build-exe.js   builds LootForge.exe and the release ZIP

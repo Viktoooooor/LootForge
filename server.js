@@ -16,7 +16,7 @@ const http = require('http');
 const https = require('https');
 const fs = require('fs');
 const path = require('path');
-const { execFile, spawn } = require('child_process');
+const { execFile, execFileSync, spawn } = require('child_process');
 
 /*
  * As LootForge.exe (a Node single executable application) public/ and
@@ -590,6 +590,107 @@ async function collection(creds) {
   return { totals, ...out, championNames };
 }
 
+// --- names and images of chests -------------------------------------------
+
+/*
+ * player-loot often leaves a chest without a name (localizedName = '') and
+ * with an image only under /fe/..., which the LCU does not serve (404). The
+ * game data (loot.json, ~3 MB) has names and images of ~770 chests and
+ * materials. The browser gets only those, ~90 kB, and fills in what is missing.
+ */
+
+let lootMetaCache = null;   // { port, map }
+
+async function lootMeta(creds) {
+  if (lootMetaCache && lootMetaCache.port === creds.port) return lootMetaCache.map;
+  const data = await lcuGetJson('/lol-game-data/assets/v1/loot.json');
+  const map = {};
+  for (const it of (data && data.LootItems) || []) {
+    if (!/^(Chest|Material)$/.test(it.type) || !it.id) continue;
+    const img = /^\/lol-game-data\/assets\//.test(it.image || '') ? it.image : '';
+    if (it.name || img) map[it.id] = { name: it.name || '', img };
+  }
+  lootMetaCache = { port: creds.port, map };
+  return map;
+}
+
+// --- challenges -----------------------------------------------------------
+
+/*
+ * The client sends ~2 MB about challenges (friends at every level, leaderboard
+ * data). The browser gets only what the Challenges tab draws: levels, values,
+ * thresholds with their points and title rewards, the tree (parent / children)
+ * and for champion challenges the list of champions already done.
+ */
+
+const CHALLENGE_LEVELS = ['NONE', 'IRON', 'BRONZE', 'SILVER', 'GOLD', 'PLATINUM', 'DIAMOND', 'MASTER', 'GRANDMASTER', 'CHALLENGER'];
+
+function slimChallenge(ch) {
+  const thresholds = Object.entries(ch.thresholds || {})
+    .map(([level, t]) => {
+      const rewards = (t && t.rewards) || [];
+      const title = rewards.find((r) => r.category === 'TITLE' && r.name);
+      return {
+        level,
+        value: Number(t && t.value) || 0,
+        points: rewards.filter((r) => r.category === 'CHALLENGE_POINTS').reduce((s, r) => s + (Number(r.quantity) || 0), 0),
+        ...(title ? { title: title.name } : {}),
+      };
+    })
+    .filter((t) => CHALLENGE_LEVELS.includes(t.level))
+    .sort((a, b) => CHALLENGE_LEVELS.indexOf(a.level) - CHALLENGE_LEVELS.indexOf(b.level));
+  const level = CHALLENGE_LEVELS.includes(ch.currentLevel) ? ch.currentLevel : 'NONE';
+  const icons = ch.levelToIconPath || {};
+  return {
+    id: ch.id,
+    name: ch.name || '',
+    desc: ch.description || '',
+    category: ch.category || '',
+    parentId: ch.parentId || 0,
+    children: ch.childrenIds || [],
+    capstone: !!ch.isCapstone,
+    level,
+    value: Number(ch.currentValue) || 0,
+    // the client's own thresholds: for Grandmaster and Challenger the values in
+    // "thresholds" are leaderboard positions, not values - only these are right
+    floor: Number(ch.currentThreshold) || 0,
+    nextValue: Number(ch.nextThreshold) || 0,
+    nextLevel: CHALLENGE_LEVELS.includes(ch.nextLevel) ? ch.nextLevel : '',
+    points: Number(ch.pointsAwarded) || 0,
+    percentile: Number(ch.percentile) || 0,
+    reverse: !!ch.isReverseDirection,
+    retired: Number(ch.retireTimestamp) > 0 && Number(ch.retireTimestamp) < Date.now(),
+    modes: [...new Set(ch.gameModes || [])],
+    icon: icons[level === 'NONE' ? 'IRON' : level] || icons.IRON || '',
+    thresholds,
+    ...(ch.idListType === 'CHAMPION' ? { champions: ch.completedIds || [] } : {}),
+  };
+}
+
+async function challenges(creds) {
+  await gameIndex(creds.port);
+  const [all, summary] = await Promise.all([
+    lcuGetJson('/lol-challenges/v1/challenges/local-player'),
+    lcuGetJson('/lol-challenges/v1/summary-player-data/local-player').catch(() => null),
+  ]);
+  const list = Object.values(all || {}).filter((ch) => ch && ch.id).map(slimChallenge);
+  const s = summary || {};
+  return {
+    summary: {
+      level: s.overallChallengeLevel || '',
+      points: Number(s.totalChallengeScore) || 0,
+      untilNext: Number(s.pointsUntilNextRank) || 0,
+      percentile: Number(s.positionPercentile) || 0,
+      title: (s.title && s.title.name) || '',
+      categories: (s.categoryProgress || []).map((c) => ({
+        category: c.category, level: c.level, current: Number(c.current) || 0, max: Number(c.max) || 0, percentile: Number(c.positionPercentile) || 0,
+      })),
+    },
+    challenges: list,
+    championNames: shopIndex.championNames,
+  };
+}
+
 // --- the guard ------------------------------------------------------------
 
 /*
@@ -635,6 +736,7 @@ const MIME = {
   '.js': 'text/javascript; charset=utf-8', '.json': 'application/json',
   '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
   '.woff2': 'font/woff2', '.ico': 'image/x-icon',
+  '.webm': 'video/webm', '.webp': 'image/webp',   // the pre-rendered shrine (reel.js loads it whole into a blob)
 };
 
 function serveStatic(req, res) {
@@ -720,6 +822,26 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  if (req.url === '/api/loot-meta') {
+    const c = await getCreds();
+    if (!c) return sendJson(res, 503, { error: 'client_not_running' });
+    try {
+      return sendJson(res, 200, await lootMeta(c));
+    } catch (err) {
+      return sendJson(res, 502, { error: 'loot_meta_unavailable', detail: err.message });
+    }
+  }
+
+  if (req.url === '/api/challenges') {
+    const c = await getCreds();
+    if (!c) return sendJson(res, 503, { error: 'client_not_running' });
+    try {
+      return sendJson(res, 200, await challenges(c));
+    } catch (err) {
+      return sendJson(res, 502, { error: 'challenges_unavailable', detail: err.message });
+    }
+  }
+
   if (req.url === '/api/mythic-shop') {
     const c = await getCreds();
     if (!c) return sendJson(res, 503, { error: 'client_not_running' });
@@ -739,14 +861,39 @@ const server = http.createServer(async (req, res) => {
   serveStatic(req, res);
 });
 
-/** Opens the app in the default browser - only when the launcher asked for it (OPEN_BROWSER=1). */
+/**
+ * Prohlizec pro okno appky (Windows): vychozi, kdyz je to Chromium (umi --app),
+ * jinak Edge, ktery Windows maji vzdycky. Vychozi ma prednost kvuli profilu -
+ * statistiky a nastaveni jsou v jeho localStorage. null = obycejna zalozka.
+ */
+function appBrowser() {
+  const reg = (key, value) => {
+    try {
+      return execFileSync('reg', ['query', key, ...(value ? ['/v', value] : ['/ve'])], { encoding: 'utf8', windowsHide: true, timeout: 3000 });
+    } catch (_) { return ''; }
+  };
+  const choice = reg('HKCU\\Software\\Microsoft\\Windows\\Shell\\Associations\\UrlAssociations\\http\\UserChoice', 'ProgId');
+  const prog = (/ProgId\s+REG_SZ\s+(\S+)/.exec(choice) || [])[1];
+  if (prog && /^(ChromeHTML|MSEdgeHTM|BraveHTML|VivaldiHTM|ChromiumHTM)/i.test(prog)) {
+    const exe = (/REG_SZ\s+"([^"]+\.exe)"/i.exec(reg(`HKCR\\${prog}\\shell\\open\\command`)) || [])[1];
+    if (exe && fs.existsSync(exe)) return exe;
+  }
+  const edge = [process.env['ProgramFiles(x86)'], process.env.ProgramFiles, process.env.LOCALAPPDATA]
+    .filter(Boolean).map((d) => path.join(d, 'Microsoft', 'Edge', 'Application', 'msedge.exe'));
+  return edge.find((p) => fs.existsSync(p)) || null;
+}
+
+/** Opens the app in its own window (or the default browser) - only when the launcher asked for it (OPEN_BROWSER=1). */
 function openBrowser() {
   // the exe is started by a double click, so it opens the browser itself (OPEN_BROWSER=0 turns that off)
   const wanted = process.env.OPEN_BROWSER === undefined ? !!sea : process.env.OPEN_BROWSER === '1';
   if (!wanted) return;
   const url = `http://127.0.0.1:${PORT}`;
   try {
-    if (process.platform === 'win32') spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    // vlastni okno bez adresniho radku a zalozek (Chromium --app); LOOTFORGE_WINDOW=0 = zalozka jako driv
+    const exe = process.platform === 'win32' && process.env.LOOTFORGE_WINDOW !== '0' ? appBrowser() : null;
+    if (exe) spawn(exe, [`--app=${url}`, '--window-size=1600,1000'], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+    else if (process.platform === 'win32') spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
     else spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
   } catch (_) { /* the address is printed in the console */ }
 }
@@ -773,8 +920,8 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`  LOOTFORGE v${VERSION}`);
   console.log(`  -> http://127.0.0.1:${PORT}`);
   console.log('');
-  console.log('  Keep the League client running and open the address above in your browser.');
-  console.log(sea ? '  LootForge quits by itself shortly after you close its browser tab.' : '  Press Ctrl+C to quit.');
+  console.log('  Keep the League client running and open the address above in your browser (it opens in its own window by itself).');
+  console.log(sea ? '  LootForge quits by itself shortly after you close its window.' : '  Press Ctrl+C to quit.');
   console.log('');
   openBrowser();
   scheduleIdleExit(START_GRACE_MS);

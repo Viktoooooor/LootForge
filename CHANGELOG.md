@@ -6,6 +6,57 @@ All notable changes to LootForge are listed here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The Forge behind the app.** While LootForge looks for the client, the three
+  rings of a hextech astrolabe turn restlessly round a floating crystal. When it
+  connects they lock into one emblem, the crystal flares, a shockwave runs over
+  the floor and the app rises out of it. The forge stays dimmed behind the app
+  and pauses while a chest opens. It can be turned off in Settings.
+- **Own window.** LootForge opens as an app window without the address bar
+  and tabs (Chrome / Edge app mode, no extra download). It uses your default
+  browser when that is Chrome, Edge, Brave or Vivaldi, otherwise Edge.
+  `LOOTFORGE_WINDOW=0` opens a normal tab instead.
+- **Opening styles** to pick in Settings, with previews on the test chest:
+  *Shrine* (the big one: a scene rendered in Blender that you play with - fly
+  into a night shrine, spin the hovering chest with the mouse, click to charge
+  it up through the rarities until its veins and the floor blaze, click again
+  and the lid blows off; the cards rise with the camera while the shrine sinks
+  into the dark, and turn one by one, the rarest last),
+  *Vault* (a heavy 3D chest slams down, glows up through the rarities and blows
+  its lid off), *Warp* (a jump through hyperspace, the loot flies at you out of
+  the light), *Pack* (tear open a holo pack and flip every card yourself, rare
+  ones glow face down) and *Surprise me*. All of them build up with a rarity
+  climb that stops on the best drop.
+- **3D reveals**, all in plain CSS: the roulette runs on a real drum that winds
+  back before it spins, a grid floor rushes along under the scene, the whole
+  scene leans towards the mouse, cascade cards are dealt out of the depth and
+  arc towards you as they turn, the unlock card spins like a coin through tilted
+  orbits, and reroll shards circle the core in a tilted 3D orbit.
+- **Challenges** tab: your challenge progress read from the client, with
+  category totals and a searchable list (in progress, maxed out, with a title).
+- **Title goals** for *ARAM God* and *Arena God*: how many points or champions
+  are missing, the closest level-ups that bring ARAM Authority points (and which
+  of them would be enough), and the champions still missing for champion
+  challenges such as *All Random All Champions*.
+
+### Fixed
+
+- Chests the client leaves unnamed now show their real name and artwork:
+  *Champion Capsule* and *Glorious Champion Capsule* instead of "128" and
+  "129", and the Hextech Chest gets its picture. Names and images of other
+  unnamed chests come from the client's game data.
+
+### Changed
+
+- **New sound.** Every effect was redone: a reverb of a big stone hall, stereo,
+  crystal bells, layered impacts and build-ups, chords that get brighter with
+  the rarity, and a quiet ambience with wind in the Shrine that answers how
+  fast you spin the chest.
+
+- Turning fast mode off yourself now gives the full animations even when the
+  system asks for reduced motion.
+
 ## [1.0.0] - 2026-09-17
 
 First public release.

@@ -21,3 +21,4 @@ dist/
 
 # interni poznamky k vyvoji (zustavaji jen lokalne)
 CLAUDE.md
+__pycache__/

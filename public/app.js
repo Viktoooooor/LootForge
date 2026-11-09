@@ -25,10 +25,12 @@ const state = {
   champions: {},             // championId -> name
   filters: {},               // scope -> { q, rarity, own, sort }
   collection: { data: null, loadedAt: 0, loading: false, error: null, kind: 'skins', q: '', sort: 'new', rarity: '' },
+  challenges: { data: null, loadedAt: 0, loading: false, error: null, q: '', cat: '', status: 'progress', sort: 'close' },
   cleanup: { rules: null, skip: new Set() },
+  lootMeta: null,            // lootId -> { name, img } from the game data, for unnamed chests
 };
 
-const TABS = ['chests', 'skins', 'champs', 'other', 'shop', 'collection', 'session'];
+const TABS = ['chests', 'skins', 'champs', 'other', 'shop', 'collection', 'challenges', 'session'];
 
 // Original icons from the client. The LCU serves them at /lol-game-data/assets/ASSETS/Loot/,
 // while the /fe/... paths from player-loot return 404 (see below in imgUrl).
@@ -40,6 +42,19 @@ const LOOT_ART = {
   CURRENCY_RP:           ART + 'CURRENCY_RP_490px.png',
   MATERIAL_key:          ART + 'HextechKey_490x490eventshop.png',
   MATERIAL_key_fragment: ART + 'HextechKeyFragment_490x490.png',
+  // the level-up capsules are not in loot.json at all; these files the LCU does serve
+  CHEST_128:             ART + 'champion_capsule.png',
+  CHEST_129:             ART + 'Glorious_Champion_Capsule.png',
+};
+
+/*
+ * Loot the client leaves without any name: no itemDesc, no localizedName, not in
+ * loot.json. Its UI takes them from its own translations (rcp-fe-lol-loot,
+ * trans.json: loot_name_chest_128 / _129), which the LCU does not serve.
+ */
+const LOOT_NAMES = {
+  CHEST_128: 'Champion Capsule',
+  CHEST_129: 'Glorious Champion Capsule',
 };
 
 const WALLET = [
@@ -87,7 +102,25 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function nameOf(item) {
   if (!item) return 'Unknown item';
-  return item.itemDesc || item.localizedName || prettify(item.lootName || item.lootId || '');
+  const meta = lootMetaOf(item);
+  return item.itemDesc || item.localizedName || LOOT_NAMES[item.lootId] || meta.name
+    || prettify(item.lootName || item.lootId || '');
+}
+
+/** Name and image from the game data (GET /api/loot-meta), for what player-loot leaves empty. */
+function lootMetaOf(item) {
+  return (item && state.lootMeta && state.lootMeta[item.lootId]) || {};
+}
+
+/** Loaded once per connection; without it (an older server) the names fall back as before. */
+async function loadLootMeta() {
+  if (state.lootMeta) return;
+  try {
+    const res = await fetch('/api/loot-meta');
+    state.lootMeta = res.ok ? await res.json() : {};
+  } catch (_) {
+    state.lootMeta = null;   // try again with the next load
+  }
 }
 
 function prettify(id) {
@@ -102,8 +135,9 @@ function imgUrl(item) {
   const p = item && (item.tilePath || item.splashPath || item.shadowPath);
   // /fe/* are the client front-end's own assets - the LCU does not serve those
   // over HTTP (404), so nothing beats a broken image. Splashes from /lol-game-data/* work.
-  if (!p || p.startsWith('/fe/')) return '';
-  return '/lcu' + p;
+  if (p && !p.startsWith('/fe/')) return '/lcu' + p;
+  const meta = lootMetaOf(item);
+  return meta.img ? '/lcu' + meta.img : '';
 }
 
 /** Stand-in for a missing image - the first two letters of the name. */
@@ -114,6 +148,9 @@ function glyph(item) {
 
 /** Icons (keys, essence) are not 16:9 splashes - they need different rendering. */
 function isIcon(item) {
+  // every chest art fills the card the same way (orbs, capsules, the Hextech Chest) -
+  // even when its /fe/ tilePath says otherwise and the image comes from loot.json
+  if (item && item.type === 'CHEST') return false;
   const p = (item && item.tilePath) || '';
   return p.includes('/lol-loot/assets/') || item.type === 'CURRENCY' || item.type === 'MATERIAL';
 }
@@ -295,7 +332,7 @@ function setConnected(on) {
 async function loadLoot(opts) {
   if (!await checkConnection()) { lootSnapshot = null; renderAll(); return; }
 
-  const raw = await lcu('/lol-loot/v1/player-loot');
+  const [raw] = await Promise.all([lcu('/lol-loot/v1/player-loot'), loadLootMeta()]);
   state.items = (raw || []).filter((i) => i.lootId && i.count > 0);
   state.byId = new Map(state.items.map((i) => [i.lootId, i]));
   const previous = lootSnapshot;
@@ -1321,6 +1358,9 @@ function openDetail(lootId) {
   });
 }
 
+// klik na kartu skinu ve svatyni (reel.js) otevre jeji detail
+document.addEventListener('reel:drop', (e) => openDetailFromDrop(e.detail));
+
 /** Details of a skin from the reveal - with actions when it is already in the inventory. */
 function openDetailFromDrop(drop) {
   if (!drop || !skinIdOf(drop)) return null;
@@ -2018,12 +2058,9 @@ async function revealDrops(drops, title, opts) {
     } else if (opts.unlock) {
       winner = drops[0];
       await Reel.unlock(winner, host);
-    } else if (drops.length === 1) {
-      await Reel.play(drops[0], fillerPool(drops), host);
-    } else if (drops.length <= Reel.MAX_ROWS) {
-      await Reel.playMulti(drops, fillerPool(drops), host);
     } else {
-      await Reel.cascade(drops, host);
+      // chests open in the style picked in Settings (reels by default)
+      await Reel.open(drops, fillerPool(drops), host);
     }
 
     // several things from chests: after a moment the animation gives way to a summary
@@ -2032,6 +2069,7 @@ async function revealDrops(drops, title, opts) {
       $('#reveal-skip').hidden = true;
       host.classList.add('is-fading');
       await sleep(skipAnim ? 0 : 280);
+      host.classList.remove('is-3d');   // the summary is a list to read, it must not lean with the mouse
       host.innerHTML = summaryHtml(drops);
       host.classList.remove('is-fading');
       $('#reveal-close').hidden = false;
@@ -2626,9 +2664,11 @@ function testItemsOn() {
 
 function openSettings() {
   $('#yt-key').value = youtubeKey();
+  $('#backdrop-on').checked = !!(globalThis.Reel && Reel.Backdrop && Reel.Backdrop.enabled);
   $('#test-items').checked = testItemsOn();
   $('#show-welcome').checked = !welcomeAccepted();
   $('#update-check').checked = updatesOn();
+  renderStyleOptions();
   renderKeyStatus();
   renderUpdateStatus();
   $('#settings').hidden = false;
@@ -2669,6 +2709,24 @@ async function checkUpdatesNow() {
   } catch (_) {
     renderUpdateStatus('failed');
   }
+}
+
+/** The opening styles as cards to pick from (Reel.STYLES). */
+function renderStyleOptions() {
+  const box = $('#style-opts');
+  if (!box || !globalThis.Reel) return;
+  const current = Reel.Style.id;
+  box.innerHTML = Reel.STYLES.map((s) => `<label class="style-opt ${s.id === current ? 'is-on' : ''}">
+      <input type="radio" name="reveal-style" value="${escapeHtml(s.id)}" ${s.id === current ? 'checked' : ''}>
+      <b>${escapeHtml(s.name)}</b>
+      <em>${escapeHtml(s.desc)}</em>
+    </label>`).join('');
+}
+
+/** Tries the style on the test chest - rolled in the browser, it never touches the account. */
+function previewStyle(count) {
+  closeSettings();
+  openTestChest(count);
 }
 
 function closeSettings() {
@@ -2715,6 +2773,344 @@ function acceptWelcome() {
   $('#welcome').hidden = true;
 }
 
+// --- challenges ----------------------------------------------------------
+
+/*
+ * Read-only: the tab only shows challenges, it never changes anything.
+ *
+ * Points of a group (a capstone) = the sum of pointsAwarded of its children,
+ * where pointsAwarded is the reward of the CURRENT level only (not a running
+ * total). ARAM Authority = its three groups' values + their own points
+ * (680 + 305 + 395 + 220 = 1600, verified against the client).
+ */
+
+const CHALLENGE_LEVELS = ['NONE', 'IRON', 'BRONZE', 'SILVER', 'GOLD', 'PLATINUM', 'DIAMOND', 'MASTER', 'GRANDMASTER', 'CHALLENGER'];
+const TITLE_GOALS = ['ARAM God', 'Arena God'];
+const CHALLENGE_CATEGORIES = [
+  ['', 'All categories'], ['IMAGINATION', 'Imagination'], ['EXPERTISE', 'Expertise'], ['TEAMWORK', 'Teamwork'],
+  ['VETERANCY', 'Veterancy'], ['COLLECTION', 'Collection'], ['LEGACY', 'Legacy'],
+];
+
+const levelRank = (level) => Math.max(0, CHALLENGE_LEVELS.indexOf(level));
+const levelName = (level) => (level && level !== 'NONE' ? level[0] + level.slice(1).toLowerCase() : 'Unranked');
+
+/**
+ * The threshold the challenge is heading to now, or null when it is maxed out.
+ * The value comes from the client's nextThreshold when there is one: for
+ * Grandmaster and Challenger the "thresholds" hold leaderboard positions.
+ */
+function challengeNext(ch) {
+  const t = (ch.thresholds || []).find((x) => levelRank(x.level) > levelRank(ch.level)) || null;
+  if (ch.nextLevel === undefined) return t;
+  if (!ch.nextLevel) return null;
+  const own = (ch.thresholds || []).find((x) => x.level === ch.nextLevel) || {};
+  return { ...own, level: ch.nextLevel, value: ch.nextValue || own.value || 0, points: own.points || 0 };
+}
+
+/** The threshold value of the current level (0 when unranked). */
+function challengeFloor(ch) {
+  if (ch.floor !== undefined) return ch.floor;
+  const t = (ch.thresholds || []).find((x) => x.level === ch.level);
+  return t ? t.value : 0;
+}
+
+/** How far along the way to the next level, 0..1 (reverse challenges count down). */
+function challengeProgress(ch) {
+  const next = challengeNext(ch);
+  if (!next) return 1;
+  const from = challengeFloor(ch);
+  const span = next.value - from;
+  if (!span) return 0;
+  const p = (ch.value - from) / span;
+  return Math.max(0, Math.min(1, p));
+}
+
+/** What is left to the next level, always a positive number. */
+function challengeRemaining(ch) {
+  const next = challengeNext(ch);
+  return next ? Math.max(0, Math.abs(next.value - ch.value)) : 0;
+}
+
+/** The level a challenge would reach with this value. */
+function levelForValue(ch, value) {
+  let level = 'NONE';
+  for (const t of ch.thresholds || []) {
+    const reached = ch.reverse ? value <= t.value : value >= t.value;
+    if (reached && levelRank(t.level) > levelRank(level)) level = t.level;
+  }
+  return level;
+}
+
+const pointsAt = (ch, level) => ((ch.thresholds || []).find((t) => t.level === level) || {}).points || 0;
+
+/** The challenge that gives a title, and the threshold that gives it. */
+function titleChallenge(list, title) {
+  for (const ch of list) {
+    const t = (ch.thresholds || []).find((x) => x.title === title);
+    if (t) return { ch, threshold: t };
+  }
+  return null;
+}
+
+/**
+ * Everything the title card needs. Two kinds:
+ *  - a capstone (ARAM God = ARAM Authority on Master): which challenges below
+ *    bring the points fastest, closest level-up first;
+ *  - a champion challenge (Arena God = first place with 60 champions): which
+ *    champions are still missing.
+ */
+function titleGoal(data, title) {
+  const list = (data && data.challenges) || [];
+  const found = titleChallenge(list, title);
+  if (!found) return null;
+  const { ch, threshold } = found;
+  const byId = new Map(list.map((c) => [c.id, c]));
+  const names = data.championNames || {};
+  const earned = levelRank(ch.level) >= levelRank(threshold.level);
+  const goal = {
+    title, ch, target: threshold.value, level: threshold.level, value: ch.value, earned,
+    missing: earned ? 0 : Math.max(0, threshold.value - ch.value),
+    steps: [], champions: null,
+  };
+
+  if (ch.champions) goal.champions = missingChampions(ch, names);
+
+  if (ch.capstone) {
+    // leaves of the tree under the capstone; a level-up of a leaf can level up its group too
+    const leaves = [];
+    const walk = (node, group) => {
+      for (const id of node.children || []) {
+        const child = byId.get(id);
+        if (!child) continue;
+        if (child.capstone && (child.children || []).length) walk(child, child);
+        else leaves.push({ leaf: child, group: group === ch ? null : group });
+      }
+    };
+    walk(ch, ch);
+    for (const { leaf, group } of leaves) {
+      const next = challengeNext(leaf);
+      if (!next || leaf.retired) continue;
+      const leafGain = next.points - pointsAt(leaf, leaf.level);
+      if (leafGain <= 0) continue;   // Grandmaster / Challenger: no points, so no help for the title
+      let groupGain = 0;
+      if (group) {
+        const newLevel = levelForValue(group, group.value + leafGain);
+        groupGain = pointsAt(group, newLevel) - pointsAt(group, group.level);
+      }
+      goal.steps.push({
+        ch: leaf, group, next, gain: leafGain + groupGain, groupGain,
+        progress: challengeProgress(leaf), remaining: challengeRemaining(leaf),
+        champions: leaf.champions ? missingChampions(leaf, names) : null,
+      });
+    }
+    goal.steps.sort((a, b) => (b.progress - a.progress) || (b.gain - a.gain));
+    // the closest level-ups that together are enough for the title; two leaves
+    // of one group must not both count the same group level-up
+    let sum = 0;
+    const groupValue = new Map();
+    for (const s of goal.steps) {
+      if (goal.earned || sum >= goal.missing) break;
+      s.needed = true;
+      const leafGain = s.gain - s.groupGain;
+      sum += leafGain;
+      if (s.group) {
+        const before = groupValue.has(s.group.id) ? groupValue.get(s.group.id) : s.group.value;
+        const after = before + leafGain;
+        groupValue.set(s.group.id, after);
+        sum += pointsAt(s.group, levelForValue(s.group, after)) - pointsAt(s.group, levelForValue(s.group, before));
+      }
+    }
+  }
+  return goal;
+}
+
+/** Champions the challenge has not counted yet, by name. */
+function missingChampions(ch, names) {
+  const done = new Set(ch.champions || []);
+  return Object.keys(names).map(Number).filter((id) => !done.has(id))
+    .map((id) => ({ id, name: names[id] }))
+    .sort((a, b) => a.name.localeCompare(b.name, 'en'));
+}
+
+async function loadChallenges() {
+  const ch = state.challenges;
+  if (ch.loading) return;
+  ch.loading = true;
+  ch.error = null;
+  renderChallenges();
+  try {
+    const res = await fetch('/api/challenges');
+    if (res.status === 404) throw new Error('The server is outdated - restart `node server.js`.');
+    if (!res.ok) throw new Error(res.status === 503 ? 'The client is not running.' : `Could not load challenges (${res.status}).`);
+    ch.data = await res.json();
+    ch.loadedAt = Date.now();
+  } catch (err) {
+    ch.error = err.message || String(err);
+  } finally {
+    ch.loading = false;
+    renderChallenges();
+  }
+}
+
+function setChallengeFilter(key, value) {
+  state.challenges[key] = value;
+  renderChallengeList();
+  if (key !== 'q') saveUi();
+}
+
+/** The list under the title cards after the search and filters. */
+function challengeItems() {
+  const st = state.challenges;
+  const list = (st.data && st.data.challenges) || [];
+  const q = fold(st.q).trim();
+  const out = list.filter((c) => {
+    if (c.capstone && !(c.thresholds || []).length) return false;
+    if (st.cat && c.category !== st.cat) return false;
+    const next = challengeNext(c);
+    if (st.status === 'progress' && (!next || c.retired)) return false;
+    if (st.status === 'done' && next) return false;
+    if (st.status === 'titles' && !(c.thresholds || []).some((t) => t.title)) return false;
+    if (q && !fold(c.name).includes(q) && !fold(c.desc).includes(q)) return false;
+    return true;
+  });
+  const sorters = {
+    close: (a, b) => (challengeProgress(b) - challengeProgress(a)) || a.name.localeCompare(b.name, 'en'),
+    level: (a, b) => (levelRank(b.level) - levelRank(a.level)) || a.name.localeCompare(b.name, 'en'),
+    name: (a, b) => a.name.localeCompare(b.name, 'en'),
+    rare: (a, b) => ((a.percentile || 100) - (b.percentile || 100)) || a.name.localeCompare(b.name, 'en'),
+  };
+  return out.sort(sorters[st.sort] || sorters.close);
+}
+
+const fmtNum = (n) => Number(n || 0).toLocaleString('en-US');
+
+function levelBadge(level) {
+  return `<span class="lv-badge lv-${level || 'NONE'}">${levelName(level)}</span>`;
+}
+
+function challengeIcon(c, cls = 'ch-icon') {
+  return c.icon ? `<img class="${cls}" src="/lcu${c.icon}" alt="" loading="lazy" onerror="this.style.visibility='hidden'">` : `<span class="${cls}"></span>`;
+}
+
+function renderChallenges() {
+  const box = $('#ch-goals');
+  if (!box) return;
+  const st = state.challenges;
+  const data = st.data;
+  if (st.error) { box.innerHTML = `<div class="empty">${escapeHtml(st.error)}</div>`; $('#ch-summary').innerHTML = ''; $('#grid-challenges').innerHTML = ''; return; }
+  if (!data) {
+    box.innerHTML = `<div class="empty">${state.connected || st.loading ? 'Loading challenges…' : 'Start the League client - the app connects automatically.'}</div>`;
+    $('#ch-summary').innerHTML = '';
+    $('#grid-challenges').innerHTML = '';
+    return;
+  }
+
+  const s = data.summary || {};
+  $('#ch-summary').innerHTML = `
+    <div class="ch-total">
+      <span class="col-kind-label">Total</span>
+      <b>${fmtNum(s.points)}</b>
+      <em>${levelBadge(s.level)}${s.percentile ? ` top ${s.percentile.toLocaleString('en-US', { maximumFractionDigits: 1 })}%` : ''}</em>
+      ${s.untilNext ? `<em>${fmtNum(s.untilNext)} points to the next rank</em>` : ''}
+    </div>
+    ${(s.categories || []).map((c) => `
+      <div class="ch-cat">
+        <span class="col-kind-label">${escapeHtml(c.category.toLowerCase())}</span>
+        <b>${fmtNum(c.current)}</b>
+        <em>${levelBadge(c.level)}${c.max ? ` of ${fmtNum(c.max)}` : ''}</em>
+        <i class="col-progress"><i style="width:${Math.min(100, pct(c.current, c.max))}%"></i></i>
+      </div>`).join('')}`;
+
+  const goals = TITLE_GOALS.map((t) => titleGoal(data, t)).filter(Boolean);
+  box.innerHTML = goals.length ? goals.map(goalCardHtml).join('') : '<div class="empty">No title challenges found in the client.</div>';
+  renderChallengeList();
+}
+
+function goalCardHtml(g) {
+  const p = Math.min(100, pct(g.value, g.target));
+  const unit = g.ch.capstone ? 'points' : (g.ch.champions ? 'champions' : '');
+  const head = `
+    <div class="goal-head">
+      ${challengeIcon(g.ch, 'goal-icon')}
+      <div class="goal-title">
+        <span class="goal-label">Title</span>
+        <h3>${escapeHtml(g.title)}</h3>
+        <p>${escapeHtml(g.ch.name)} on ${levelName(g.level)} &middot; ${escapeHtml(g.ch.desc)}</p>
+      </div>
+      <div class="goal-state">
+        ${g.earned ? '<span class="goal-done">Earned</span>' : `<b>${fmtNum(g.missing)}</b><em>${unit} to go</em>`}
+      </div>
+    </div>
+    <div class="goal-bar"><i style="width:${p}%"></i><span>${fmtNum(g.value)} / ${fmtNum(g.target)} ${unit}</span></div>`;
+
+  let body = '';
+  if (g.steps.length) {
+    const needed = g.steps.filter((s) => s.needed).length;
+    body += `<p class="goal-hint">${g.earned
+      ? 'Already yours. These are the next level-ups anyway:'
+      : `Closest level-ups first. ${needed ? `The marked ${needed} would be enough for the title.` : ''}`}</p>
+      <div class="goal-steps">${g.steps.map(goalStepHtml).join('')}</div>`;
+  }
+  if (g.champions) body += championsHtml(g.champions, g.earned ? 'Champions not counted yet' : 'Champions still missing', g.earned);
+  return `<article class="goal ${g.earned ? 'is-earned' : ''}">${head}${body}</article>`;
+}
+
+function goalStepHtml(s) {
+  const c = s.ch;
+  return `<div class="goal-step ${s.needed ? 'is-needed' : ''}">
+    ${challengeIcon(c)}
+    <div class="gs-main">
+      <div class="gs-name">${escapeHtml(c.name)}${s.group ? `<span class="gs-group">${escapeHtml(s.group.name)}</span>` : ''}</div>
+      <div class="gs-desc">${escapeHtml(c.desc)}</div>
+      <div class="ch-bar"><i style="width:${Math.round(s.progress * 100)}%"></i></div>
+      ${s.champions ? championsHtml(s.champions, 'Champions still missing', true) : ''}
+    </div>
+    <div class="gs-side">
+      <div>${levelBadge(c.level)} &rarr; ${levelBadge(s.next.level)}</div>
+      <div class="gs-num">${fmtNum(c.value)} / ${fmtNum(s.next.value)} <em>(${fmtNum(s.remaining)} left)</em></div>
+      <div class="gs-gain">+${fmtNum(s.gain)} points${s.groupGain ? ` <em>incl. ${fmtNum(s.groupGain)} for ${escapeHtml(s.group.name)}</em>` : ''}</div>
+    </div>
+  </div>`;
+}
+
+function championsHtml(list, label, collapsed) {
+  if (!list.length) return '';
+  const chips = list.map((x) => `<span class="champ-chip" title="${escapeHtml(x.name)}">
+      <img src="/lcu/lol-game-data/assets/v1/champion-icons/${x.id}.png" alt="" loading="lazy" onerror="this.style.visibility='hidden'">
+      <span>${escapeHtml(x.name)}</span></span>`).join('');
+  return `<details class="champ-list" ${collapsed ? '' : 'open'}>
+    <summary>${escapeHtml(label)} <b>${list.length}</b></summary>
+    <div class="champ-chips">${chips}</div>
+  </details>`;
+}
+
+function renderChallengeList() {
+  const grid = $('#grid-challenges');
+  if (!grid || !state.challenges.data) return;
+  const items = challengeItems();
+  $('#ch-count').textContent = `${items.length} challenges`;
+  if (!items.length) { grid.innerHTML = '<div class="empty">No challenge like that.</div>'; return; }
+  grid.innerHTML = `<div class="ch-list">${items.map(challengeRowHtml).join('')}</div>`;
+}
+
+function challengeRowHtml(c) {
+  const next = challengeNext(c);
+  const title = (c.thresholds || []).find((t) => t.title);
+  return `<div class="ch-row ${next ? '' : 'is-max'}">
+    ${challengeIcon(c)}
+    <div class="gs-main">
+      <div class="gs-name">${escapeHtml(c.name)}${c.retired ? '<span class="gs-group">retired</span>' : ''}${title ? `<span class="ch-title ${levelRank(c.level) >= levelRank(title.level) ? 'is-got' : ''}" title="Title on ${levelName(title.level)}">&ldquo;${escapeHtml(title.title)}&rdquo;</span>` : ''}</div>
+      <div class="gs-desc">${escapeHtml(c.desc)}</div>
+      ${next ? `<div class="ch-bar"><i style="width:${Math.round(challengeProgress(c) * 100)}%"></i></div>` : ''}
+    </div>
+    <div class="gs-side">
+      <div>${levelBadge(c.level)}${next ? ` &rarr; ${levelBadge(next.level)}` : ''}</div>
+      <div class="gs-num">${next ? `${fmtNum(c.value)} / ${fmtNum(next.value)}` : `${fmtNum(c.value)} &middot; max`}</div>
+      ${c.percentile ? `<div class="gs-desc">top ${c.percentile.toLocaleString('en-US', { maximumFractionDigits: 1 })}%</div>` : ''}
+    </div>
+  </div>`;
+}
+
 // --- events -------------------------------------------------------------
 
 // --- remembered UI state -----------------------------------------------------
@@ -2734,6 +3130,7 @@ function saveUi() {
   try {
     localStorage.setItem('lootforge.ui', JSON.stringify({
       tab: state.scope, filters, collection: { kind: col.kind, sort: col.sort, rarity: col.rarity },
+      challenges: { cat: state.challenges.cat, status: state.challenges.status, sort: state.challenges.sort },
     }));
   } catch (_) { /* just a convenience */ }
 }
@@ -2763,6 +3160,14 @@ function restoreUi() {
   state.collection.rarity = str(c.rarity);
   $('#col-rarity').value = state.collection.rarity;
 
+  const ch = ui.challenges || {};
+  if (CHALLENGE_CATEGORIES.some(([k]) => k === ch.cat)) state.challenges.cat = ch.cat;
+  if (['progress', 'all', 'done', 'titles'].includes(ch.status)) state.challenges.status = ch.status;
+  if (['close', 'level', 'name', 'rare'].includes(ch.sort)) state.challenges.sort = ch.sort;
+  $('#ch-cat').value = state.challenges.cat;
+  $('#ch-status').value = state.challenges.status;
+  $('#ch-sort').value = state.challenges.sort;
+
   if (TABS.includes(ui.tab) && ui.tab !== state.scope) switchTab(ui.tab);
 }
 
@@ -2784,6 +3189,11 @@ function switchTab(tab) {
   if (state.scope === 'collection') {
     if (Date.now() - state.collection.loadedAt > 60000) loadCollection();
     else renderCollection();
+    return;
+  }
+  if (state.scope === 'challenges') {
+    if (Date.now() - state.challenges.loadedAt > 60000) loadChallenges();
+    else renderChallenges();
     return;
   }
   if (state.scope === 'session') { renderSession(); return; }
@@ -2913,6 +3323,11 @@ document.addEventListener('keydown', (e) => {
   if (!$('#reveal').hidden) {
     // while the animation runs, Esc and space skip it; afterwards they close
     const running = $('#reveal-close').hidden;
+    // the shrine's chest takes space (and Enter) to charge up while it waits for the player
+    if (running && e.key !== 'Escape' && globalThis.Reel && Reel.key && Reel.key(e)) {
+      e.preventDefault();
+      return;
+    }
     if (e.key === 'Escape' || e.key === ' ' || e.code === 'Space') {
       e.preventDefault();
       if (running) skipAnimation();
@@ -2952,9 +3367,17 @@ $('#rr-slots').addEventListener('click', (e) => {
 
 $('#settings-open').addEventListener('click', openSettings);
 $('#settings-close').addEventListener('click', closeSettings);
+$('#style-try-1').addEventListener('click', () => previewStyle(1));
+$('#style-try-5').addEventListener('click', () => previewStyle(5));
+$('#style-try-jackpot').addEventListener('click', () => { closeSettings(); openTestChest(1, true); });
 $('#settings').addEventListener('click', (e) => { if (e.target === e.currentTarget) closeSettings(); });
 $('#yt-key-save').addEventListener('click', () => saveYoutubeKey($('#yt-key').value));
 $('#yt-key-clear').addEventListener('click', () => saveYoutubeKey(''));
+$('#backdrop-on').addEventListener('change', (e) => {
+  if (!globalThis.Reel || !Reel.Backdrop) return;
+  Reel.Backdrop.enabled = e.target.checked;
+  Reel.Backdrop.refresh();
+});
 $('#test-items').addEventListener('change', (e) => setTestItems(e.target.checked));
 $('#update-now').addEventListener('click', checkUpdatesNow);
 $('#update-check').addEventListener('change', (e) => {
@@ -2971,6 +3394,7 @@ $('#cleanup-close').addEventListener('click', closeCleanup);
 $('#cleanup-go').addEventListener('click', runCleanup);
 $('#cleanup').addEventListener('click', (e) => { if (e.target === e.currentTarget) closeCleanup(); });
 $('#export-stats').addEventListener('click', exportStats);
+$('#ch-reload').addEventListener('click', () => loadChallenges());
 
 // filters and settings: the fields are not redrawn, so they keep focus
 function onFieldChange(e) {
@@ -2981,7 +3405,13 @@ function onFieldChange(e) {
   const rule = t.closest('[data-cl-rule]');
   if (rule && e.type === 'change') { toggleCleanupRule(rule.dataset.clRule, rule.checked); return; }
   const col = t.closest('[data-col]');
-  if (col) setCollection(col.dataset.col, col.value);
+  if (col) { setCollection(col.dataset.col, col.value); return; }
+  const chf = t.closest('[data-chf]');
+  if (chf) { setChallengeFilter(chf.dataset.chf, chf.value); return; }
+  if (t.name === 'reveal-style' && e.type === 'change' && globalThis.Reel) {
+    Reel.Style.id = t.value;
+    renderStyleOptions();
+  }
 }
 document.addEventListener('input', onFieldChange);
 document.addEventListener('change', onFieldChange);
@@ -3072,6 +3502,7 @@ function setBootPhase(phase) {
   clearTimeout(bootScreen.leaving);
   if (el.hidden || bootScreen.phase === 'connected') bootScreen.since = Date.now();
   bootScreen.phase = phase;
+  if (globalThis.Reel && Reel.Backdrop) Reel.Backdrop.phase(phase);
   el.hidden = false;
   el.classList.remove('is-searching', 'is-waiting', 'is-connected', 'is-stopped', 'is-leaving');
   el.classList.add(BOOT_CLASS[phase]);
@@ -3100,11 +3531,14 @@ function bootWaiting() {
 async function bootConnected() {
   const el = $('#boot');
   if (!el || el.hidden || bootScreen.phase === 'connected') return;
-  const reduced = !!(globalThis.Reel && Reel.Motion.reduced);
+  // zkraceni ridi rychly rezim (volba hrace, vychozi = systemove omezeni pohybu), ne primo system
+  const reduced = !!(globalThis.Reel && Reel.Motion.fast);
   // let the searching show for a moment - an instant flash looks like a glitch
   const shown = Date.now() - bootScreen.since;
   bootScreen.phase = 'connected';
   if (!reduced && shown < 700) await sleep(700 - shown);
+  // prstence zapadnou do znaku a "Connected" prijde se vzplanutim krystalu, nejdyl 4 s
+  if (globalThis.Reel && Reel.Backdrop) await Promise.race([Reel.Backdrop.settled(), sleep(4000)]);
 
   let name = '';
   try {
@@ -3123,6 +3557,7 @@ async function bootConnected() {
       el.hidden = true;
       el.classList.remove('is-leaving');
       document.body.classList.remove('boot-open');
+      if (globalThis.Reel && Reel.Backdrop) Reel.Backdrop.phase('app');
     }, reduced ? 50 : 650);
   }, reduced ? 300 : 1700);
 }
@@ -3135,6 +3570,8 @@ async function bootConnected() {
     $('#sfx-toggle').classList.toggle('is-muted', !Reel.Sfx.enabled);
     $('#fast-toggle').classList.toggle('is-on', Reel.Motion.fast);
   }
+  // kovarna za uvodni obrazovkou - nacita se na pozadi, appka na ni neceka
+  if (globalThis.Reel && Reel.Backdrop) Reel.Backdrop.start($('#backdrop'));
   if (!welcomeAccepted()) $('#welcome').hidden = false;
   restoreUi();
   renderSession();

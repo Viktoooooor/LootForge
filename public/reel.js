@@ -60,10 +60,24 @@ globalThis.Reel = (function () {
       const v = localStorage.getItem('lootforge.fast');
       return v === null ? this.reduced : v === '1';
     },
-    set fast(v) { localStorage.setItem('lootforge.fast', v ? '1' : '0'); },
+    set fast(v) {
+      localStorage.setItem('lootforge.fast', v ? '1' : '0');
+      this.sync();
+    },
+    /**
+     * The CSS for reduced motion switches off flashes, shaking and the 3D. When
+     * the user turned fast mode off themselves, they asked for the full show -
+     * the class `motion-full` on <html> lifts those CSS limits.
+     */
+    sync() {
+      const root = typeof document !== 'undefined' && document.documentElement;
+      if (root && root.classList) root.classList.toggle('motion-full', localStorage.getItem('lootforge.fast') === '0');
+    },
     /** Shortens the timing when fast mode is on. */
     t(ms) { return this.fast ? Math.max(60, Math.round(ms * 0.26)) : ms; },
   };
+
+  try { Motion.sync(); } catch (_) { /* without localStorage the defaults stay */ }
 
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
   const rank = (r) => Math.max(0, RARITY_RANK.indexOf(r || 'DEFAULT'));
@@ -96,8 +110,30 @@ globalThis.Reel = (function () {
   //  SOUND
   // ======================================================================
 
+  /*
+   * Zvuk je cely syntetizovany (nula souboru, nula zavislosti), ale uz ne holymi
+   * oscilatory: vsechno jde pres spolecny dozvuk (konvoluce s vyrobenou odezvou
+   * mistnosti), kompresor a stereo. Stavebni kameny jsou zvon (FM), dopad
+   * (sinus s padajici vyskou + praskot), plocha (rozladene pily pres dolni
+   * propust) a narust (sum + pily, ktere se otviraji). Hudebne vse sedi do D,
+   * akordy se se vzacnosti rozjasnuji (kvinta -> dur -> maj7 -> maj9 -> lydicka).
+   */
+  const NOTE = (semi) => 293.66 * Math.pow(2, semi / 12);   // D4 = 0
+  const CHORDS = {
+    DEFAULT:      [-12, 0, 7],
+    EPIC:         [-12, 0, 7, 12, 16],
+    LEGENDARY:    [-12, 0, 7, 11, 16, 19],
+    MYTHIC:       [-12, -5, 0, 7, 14, 16, 23],
+    ULTIMATE:     [-17, -12, 0, 7, 14, 19, 23, 28],
+    TRANSCENDENT: [-12, -5, 0, 7, 14, 18, 21, 26, 30],
+    EXALTED:      [-17, -12, -5, 0, 7, 14, 18, 23, 26, 31],
+  };
+  // stoupani rarit: kazdy stupen o kus vys, od napeti (moll) k vitezstvi
+  const CLIMB_STEPS = [0, 3, 7, 10, 12, 16, 19, 24];
+  const SPARKLE = [12, 14, 16, 19, 21, 24, 26, 28, 31, 33];
+
   const Sfx = {
-    ctx: null, master: null, _noise: null,
+    ctx: null, master: null, verb: null, _noise: null,
 
     get enabled() { return localStorage.getItem('lootforge.mute') !== '1'; },
     set enabled(v) { localStorage.setItem('lootforge.mute', v ? '0' : '1'); },
@@ -108,19 +144,64 @@ globalThis.Reel = (function () {
       const AC = window.AudioContext || window.webkitAudioContext;
       if (!AC) return null;
       if (!this.ctx) {
-        this.ctx = new AC();
-        this.master = this.ctx.createGain();
-        this.master.gain.value = 0.85;
-        this.master.connect(this.ctx.destination);
+        const ctx = new AC();
+        this.ctx = ctx;
+        // master: mekky kompresor (vrstvy se scitaji, nesmi to praskat) a lehce ubrane vysky
+        this.master = ctx.createGain();
+        this.master.gain.value = 0.8;
+        const air = ctx.createBiquadFilter();
+        air.type = 'lowpass';
+        air.frequency.value = 12500;
+        air.Q.value = 0.4;
+        this.master.connect(air);
+        if (ctx.createDynamicsCompressor) {
+          const comp = ctx.createDynamicsCompressor();
+          comp.threshold.value = -18;
+          comp.knee.value = 14;
+          comp.ratio.value = 4;
+          comp.attack.value = 0.004;
+          comp.release.value = 0.25;
+          air.connect(comp).connect(ctx.destination);
+        } else {
+          air.connect(ctx.destination);
+        }
+        // dozvuk: spolecny send, basy do nej nejdou (jinak duni)
+        if (ctx.createConvolver) {
+          this.verb = ctx.createGain();
+          const cut = ctx.createBiquadFilter();
+          cut.type = 'highpass';
+          cut.frequency.value = 220;
+          const conv = ctx.createConvolver();
+          conv.buffer = this.impulse(ctx, 3.4);
+          this.verb.connect(cut).connect(conv).connect(this.master);
+        }
       }
       if (this.ctx.state === 'suspended') this.ctx.resume();
       return this.ctx;
     },
 
+    /** The room: stereo noise that decays and darkens - a big stone hall. */
+    impulse(ctx, sec) {
+      const len = Math.floor(ctx.sampleRate * sec);
+      const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+      for (let ch = 0; ch < 2; ch++) {
+        const d = buf.getChannelData(ch);
+        let y = 0;
+        for (let i = 0; i < len; i++) {
+          const p = i / len;
+          // cim pozdeji, tim tmavsi (jednopolova dolni propust se zavira)
+          const a = 0.85 - 0.78 * p;
+          y += a * ((Math.random() * 2 - 1) - y);
+          d[i] = y * Math.pow(1 - p, 3.4) * (i < 90 ? i / 90 : 1);
+        }
+      }
+      return buf;
+    },
+
     /** The noise buffer is built once - there are over forty ticks per run. */
     noiseBuffer(ctx) {
       if (!this._noise) {
-        const len = Math.floor(ctx.sampleRate * 0.8);
+        const len = Math.floor(ctx.sampleRate * 2);
         const buf = ctx.createBuffer(1, len, ctx.sampleRate);
         const data = buf.getChannelData(0);
         for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
@@ -129,7 +210,39 @@ globalThis.Reel = (function () {
       return this._noise;
     },
 
-    tone(freq, dur, gain, type, slideTo, delay) {
+    /** Routes a voice out: stereo position (a number or [from, to] over `dur`) and the reverb send. */
+    out(node, t, dur, o) {
+      const ctx = this.ctx;
+      let n = node;
+      const pan = o && o.pan;
+      if (pan && ctx.createStereoPanner) {
+        const p = ctx.createStereoPanner();
+        if (Array.isArray(pan)) {
+          p.pan.setValueAtTime(clamp(pan[0], -1, 1), t);
+          if (p.pan.linearRampToValueAtTime) p.pan.linearRampToValueAtTime(clamp(pan[1], -1, 1), t + dur);
+        } else {
+          p.pan.value = clamp(pan, -1, 1);
+        }
+        n.connect(p);
+        n = p;
+      }
+      n.connect(this.master);
+      const wet = o && o.wet != null ? o.wet : 0.2;
+      if (wet > 0 && this.verb) {
+        const send = ctx.createGain();
+        send.gain.value = wet;
+        n.connect(send).connect(this.verb);
+      }
+    },
+
+    /** An envelope: from silence to `peak` in `attack`, then down to silence at `dur`. */
+    env(param, t, peak, attack, dur) {
+      param.setValueAtTime(0.0001, t);
+      param.exponentialRampToValueAtTime(Math.max(0.0002, peak), t + Math.max(0.002, attack));
+      param.exponentialRampToValueAtTime(0.0001, t + Math.max(attack + 0.01, dur));
+    },
+
+    tone(freq, dur, gain, type, slideTo, delay, o) {
       const ctx = this.wake();
       if (!ctx) return;
       const t = ctx.currentTime + (delay || 0);
@@ -138,15 +251,14 @@ globalThis.Reel = (function () {
       osc.type = type || 'sine';
       osc.frequency.setValueAtTime(freq, t);
       if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
-      vol.gain.setValueAtTime(0.0001, t);
-      vol.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain), t + Math.min(0.04, dur / 3));
-      vol.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-      osc.connect(vol).connect(this.master);
+      this.env(vol.gain, t, gain, (o && o.attack) || Math.min(0.03, dur / 3), dur);
+      osc.connect(vol);
+      this.out(vol, t, dur, o);
       osc.start(t);
-      osc.stop(t + dur + 0.03);
+      osc.stop(t + dur + 0.05);
     },
 
-    noise(dur, gain, filter, freq, sweepTo, delay) {
+    noise(dur, gain, filter, freq, sweepTo, delay, o) {
       const ctx = this.wake();
       if (!ctx) return;
       const t = ctx.currentTime + (delay || 0);
@@ -154,50 +266,276 @@ globalThis.Reel = (function () {
       src.buffer = this.noiseBuffer(ctx);
       const biq = ctx.createBiquadFilter();
       biq.type = filter || 'bandpass';
-      biq.Q.value = 1.1;
+      biq.Q.value = (o && o.q) || 1;
       biq.frequency.setValueAtTime(freq, t);
       if (sweepTo) biq.frequency.exponentialRampToValueAtTime(sweepTo, t + dur);
       const vol = ctx.createGain();
-      vol.gain.setValueAtTime(Math.max(0.0002, gain), t);
-      vol.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-      src.connect(biq).connect(vol).connect(this.master);
+      this.env(vol.gain, t, gain, (o && o.attack) || 0.003, dur);
+      src.connect(biq).connect(vol);
+      this.out(vol, t, dur, o);
+      src.start(t, Math.random() * 1.2);
+      src.stop(t + dur + 0.05);
+    },
+
+    /** A glassy bell (FM): the brightness fades faster than the note, like struck crystal. */
+    bell(freq, dur, gain, delay, o) {
+      const ctx = this.wake();
+      if (!ctx) return;
+      const t = ctx.currentTime + (delay || 0);
+      const car = ctx.createOscillator();
+      const mod = ctx.createOscillator();
+      const depth = ctx.createGain();
+      const vol = ctx.createGain();
+      car.frequency.value = freq;
+      mod.frequency.value = freq * ((o && o.ratio) || 2.76);
+      const idx = (o && o.index) || 1.8;
+      depth.gain.setValueAtTime(freq * idx, t);
+      depth.gain.exponentialRampToValueAtTime(Math.max(1, freq * 0.04), t + dur * 0.45);
+      mod.connect(depth).connect(car.frequency);
+      this.env(vol.gain, t, gain, 0.004, dur);
+      car.connect(vol);
+      this.out(vol, t, dur, Object.assign({ wet: 0.45 }, o));
+      car.start(t); mod.start(t);
+      car.stop(t + dur + 0.05); mod.stop(t + dur + 0.05);
+    },
+
+    /** An impact: a sine whose pitch drops fast (the body) plus a short crack on top. */
+    kick(from, to, dur, gain, delay, o) {
+      const ctx = this.wake();
+      if (!ctx) return;
+      const t = ctx.currentTime + (delay || 0);
+      const osc = ctx.createOscillator();
+      const vol = ctx.createGain();
+      osc.frequency.setValueAtTime(from, t);
+      osc.frequency.exponentialRampToValueAtTime(to, t + Math.min(dur, 0.06 + dur * 0.3));
+      this.env(vol.gain, t, gain, 0.003, dur);
+      osc.connect(vol);
+      this.out(vol, t, dur, Object.assign({ wet: 0.12 }, o));
+      osc.start(t);
+      osc.stop(t + dur + 0.05);
+      this.noise(0.035, gain * 0.35, 'lowpass', 3200, 600, delay, { wet: 0.1 });
+    },
+
+    /** A warm chord: two detuned saws per note through a low-pass that opens and closes. */
+    pad(freqs, dur, gain, delay, o) {
+      const ctx = this.wake();
+      if (!ctx) return;
+      const t = ctx.currentTime + (delay || 0);
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.Q.value = 0.7;
+      const cut = (o && o.cutoff) || 1800;
+      lp.frequency.setValueAtTime(cut * 0.3, t);
+      lp.frequency.exponentialRampToValueAtTime(cut, t + dur * 0.25);
+      lp.frequency.exponentialRampToValueAtTime(cut * 0.25, t + dur);
+      const vol = ctx.createGain();
+      this.env(vol.gain, t, gain, (o && o.attack) || 0.08, dur);
+      lp.connect(vol);
+      this.out(vol, t, dur, Object.assign({ wet: 0.35 }, o));
+      freqs.forEach((f) => {
+        [-7, 7].forEach((cents) => {
+          const osc = ctx.createOscillator();
+          osc.type = 'sawtooth';
+          osc.frequency.value = f * Math.pow(2, cents / 1200);
+          osc.connect(lp);
+          osc.start(t);
+          osc.stop(t + dur + 0.05);
+        });
+      });
+    },
+
+    /**
+     * A build-up over `sec`: noise opening upwards, detuned saws an octave up
+     * through an opening filter, a sub underneath and quickening blips.
+     */
+    riser(sec, gain, o) {
+      const ctx = this.wake();
+      if (!ctx) return;
+      const g = gain || 0.12;
+      const t = ctx.currentTime;
+      // sum se otvira nahoru a sili
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuffer(ctx);
+      src.loop = true;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.Q.value = 1.6;
+      bp.frequency.setValueAtTime(260, t);
+      bp.frequency.exponentialRampToValueAtTime(7500, t + sec);
+      const nv = ctx.createGain();
+      nv.gain.setValueAtTime(0.0001, t);
+      nv.gain.exponentialRampToValueAtTime(g * 0.8, t + sec * 0.95);
+      nv.gain.exponentialRampToValueAtTime(0.0001, t + sec + 0.18);
+      src.connect(bp).connect(nv);
+      this.out(nv, t, sec, { pan: [-0.4, 0.4], wet: 0.35 });
       src.start(t);
-      src.stop(t + dur + 0.02);
+      src.stop(t + sec + 0.25);
+      // pily o oktavu nahoru, filtr se otvira
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.Q.value = 4;
+      lp.frequency.setValueAtTime(180, t);
+      lp.frequency.exponentialRampToValueAtTime(4200, t + sec);
+      const sv = ctx.createGain();
+      sv.gain.setValueAtTime(0.0001, t);
+      sv.gain.exponentialRampToValueAtTime(g * 0.6, t + sec * 0.9);
+      sv.gain.exponentialRampToValueAtTime(0.0001, t + sec + 0.15);
+      lp.connect(sv);
+      this.out(sv, t, sec, { wet: 0.3 });
+      [1, 1.007, 1.5].forEach((m) => {
+        const osc = ctx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(NOTE(-24) * m, t);
+        osc.frequency.exponentialRampToValueAtTime(NOTE(-12) * m, t + sec);
+        osc.connect(lp);
+        osc.start(t);
+        osc.stop(t + sec + 0.2);
+      });
+      this.tone(NOTE(-36), sec, g * 0.9, 'sine', NOTE(-24), 0, { attack: sec * 0.8, wet: 0 });
+      // zrychlujici se cinknuti
+      if (!(o && o.quiet)) {
+        for (let i = 0; i < 7; i++) {
+          const at = sec * (1 - Math.pow(0.72, i + 1));
+          this.bell(NOTE(CLIMB_STEPS[i] + 12), 0.25, g * 0.18, at, { wet: 0.4, pan: i % 2 ? 0.3 : -0.3 });
+        }
+      }
     },
 
     /** A tick under the marker. `slow` 0 = the reel flies, 1 = it barely crawls. */
     clack(slow) {
-      this.noise(0.028 + 0.055 * slow, 0.045 + 0.13 * slow, 'bandpass', 2700 - 1500 * slow);
-      if (slow > 0.5) this.tone(170 - 55 * slow, 0.1, 0.05 * slow, 'triangle');
+      const pan = (Math.random() - 0.5) * 0.2;
+      this.noise(0.012 + 0.03 * slow, 0.15 + 0.14 * slow, 'bandpass', 4300 - 2000 * slow, null, 0, { q: 5, pan, wet: 0.04 });
+      this.tone(2000 - 900 * slow, 0.03 + 0.06 * slow, 0.045 + 0.05 * slow, 'sine', null, 0, { attack: 0.002, pan, wet: 0.06 });
+      if (slow > 0.5) this.kick(180, 90, 0.12, 0.09 * slow, 0, { wet: 0 });
     },
 
-    whoosh() { this.noise(0.85, 0.14, 'lowpass', 350, 2800); },
+    whoosh() {
+      this.noise(0.95, 0.26, 'bandpass', 260, 2600, 0, { q: 1.3, attack: 0.38, pan: [-0.6, 0.6], wet: 0.3 });
+      this.noise(0.8, 0.13, 'lowpass', 300, 900, 0, { attack: 0.3, wet: 0.1 });
+    },
 
-    chargeUp(sec) {
-      this.tone(80, sec, 0.09, 'sawtooth', 380);
-      this.noise(sec, 0.045, 'highpass', 260, 2000);
+    chargeUp(sec) { this.riser(sec, 0.12); },
+
+    /** The shrine's flight in: wind that swells, the pillars passing by, a deep boom on arrival. */
+    flyIn(sec) {
+      this.noise(sec, 0.14, 'lowpass', 220, 1400, 0, { attack: sec * 0.7, pan: [-0.5, 0.5], wet: 0.4 });
+      for (let i = 0; i < 3; i++) {
+        this.noise(0.6, 0.07, 'bandpass', 500, 1800, sec * (0.25 + i * 0.22), { q: 1.4, attack: 0.25, pan: i % 2 ? [0.7, -0.2] : [-0.7, 0.2], wet: 0.35 });
+      }
+      this.kick(80, 33, 1.6, 0.32, sec * 0.9, { wet: 0.4 });
+      this.pad([NOTE(-24), NOTE(-17), NOTE(-12)], 3.4, 0.03, sec * 0.85, { attack: 0.6, cutoff: 900, wet: 0.5 });
     },
 
     /** The rumble under the run; the reel's speed drives its volume. */
     rumble() {
       const ctx = this.wake();
       if (!ctx) return null;
-      const osc = ctx.createOscillator();
       const low = ctx.createBiquadFilter();
       const vol = ctx.createGain();
-      osc.type = 'sawtooth';
-      osc.frequency.value = 44;
       low.type = 'lowpass';
-      low.frequency.value = 170;
+      low.frequency.value = 150;
       vol.gain.value = 0.0001;
-      osc.connect(low).connect(vol).connect(this.master);
-      osc.start();
+      low.connect(vol).connect(this.master);
+      const a = ctx.createOscillator();
+      a.frequency.value = 41;
+      const b = ctx.createOscillator();
+      b.type = 'triangle';
+      b.frequency.value = 61.5;
+      const n = ctx.createBufferSource();
+      n.buffer = this.noiseBuffer(ctx);
+      n.loop = true;
+      [a, b, n].forEach((s) => { s.connect(low); s.start(); });
       return {
-        set(v) { try { vol.gain.setTargetAtTime(Math.max(0.0001, v), ctx.currentTime, 0.06); } catch (_) {} },
+        set(v) { try { vol.gain.setTargetAtTime(Math.max(0.0001, v * 1.3), ctx.currentTime, 0.06); } catch (_) {} },
         stop() {
           try {
-            vol.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.1);
-            osc.stop(ctx.currentTime + 0.7);
+            vol.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.12);
+            [a, b, n].forEach((s) => s.stop(ctx.currentTime + 0.8));
+          } catch (_) {}
+        },
+      };
+    },
+
+    /**
+     * The shrine's bed: a low drone, wind sweeping through the hall and the air
+     * the spinning chest stirs up (`set(speed)`). Fades in, `stop()` fades out.
+     */
+    ambience() {
+      const ctx = this.wake();
+      if (!ctx) return null;
+      const t = ctx.currentTime;
+      const bus = ctx.createGain();
+      bus.gain.setValueAtTime(0.0001, t);
+      bus.gain.exponentialRampToValueAtTime(1, t + 2.5);
+      this.out(bus, t, 1, { wet: 0.35 });
+      const srcs = [];
+      // dron: D a A hluboko, pomalu dycha
+      const dl = ctx.createBiquadFilter();
+      dl.type = 'lowpass';
+      dl.frequency.value = 520;
+      const dv = ctx.createGain();
+      dv.gain.value = 0.03;
+      dl.connect(dv).connect(bus);
+      [NOTE(-36), NOTE(-29), NOTE(-24) * 1.004].forEach((f, i) => {
+        const o = ctx.createOscillator();
+        o.type = i === 2 ? 'sawtooth' : 'sine';
+        o.frequency.value = f;
+        o.connect(dl);
+        srcs.push(o);
+      });
+      const breath = ctx.createOscillator();
+      breath.frequency.value = 0.09;
+      const bd = ctx.createGain();
+      bd.gain.value = 0.012;
+      breath.connect(bd).connect(dv.gain);
+      srcs.push(breath);
+      // vitr: sum s pomalu bloudicim pasmem
+      const wind = ctx.createBufferSource();
+      wind.buffer = this.noiseBuffer(ctx);
+      wind.loop = true;
+      const wf = ctx.createBiquadFilter();
+      wf.type = 'bandpass';
+      wf.Q.value = 0.9;
+      wf.frequency.value = 480;
+      const wl = ctx.createOscillator();
+      wl.frequency.value = 0.06;
+      const wd = ctx.createGain();
+      wd.gain.value = 260;
+      wl.connect(wd).connect(wf.frequency);
+      const wv = ctx.createGain();
+      wv.gain.value = 0.045;
+      wind.connect(wf).connect(wv).connect(bus);
+      srcs.push(wind, wl);
+      // vzduch kolem tocici se truhly
+      const air = ctx.createBufferSource();
+      air.buffer = this.noiseBuffer(ctx);
+      air.loop = true;
+      const af = ctx.createBiquadFilter();
+      af.type = 'bandpass';
+      af.Q.value = 1.4;
+      af.frequency.value = 700;
+      const av = ctx.createGain();
+      av.gain.value = 0.0001;
+      air.connect(af).connect(av).connect(bus);
+      srcs.push(air);
+      srcs.forEach((s) => s.start(t));
+      let stopped = false;
+      return {
+        set(speed) {
+          if (stopped) return;
+          const v = clamp(speed / 10, 0, 1);
+          try {
+            av.gain.setTargetAtTime(0.0001 + v * v * 0.09, ctx.currentTime, 0.08);
+            af.frequency.setTargetAtTime(600 + v * 2400, ctx.currentTime, 0.08);
+          } catch (_) {}
+        },
+        stop(fade) {
+          if (stopped) return;
+          stopped = true;
+          const f = fade || 1.5;
+          try {
+            bus.gain.setTargetAtTime(0.0001, ctx.currentTime, f / 4);
+            srcs.forEach((s) => s.stop(ctx.currentTime + f + 0.2));
           } catch (_) {}
         },
       };
@@ -206,108 +544,160 @@ globalThis.Reel = (function () {
     /** The landing on the winner. `weight` quiets the rows that are not the main one. */
     land(rarity, weight) {
       const w = weight == null ? 1 : weight;
-      const chords = {
-        DEFAULT:   [294, 440],
-        EPIC:      [392, 587, 784],
-        LEGENDARY: [415, 622, 831, 1046],
-        MYTHIC:    [440, 659, 880, 1318],
-        ULTIMATE:  [523, 784, 1046, 1568, 2093],
-        TRANSCENDENT: [587, 740, 880, 1174, 1480, 1760],
-        EXALTED:   [659, 830, 988, 1318, 1661, 1976, 2637],
-      };
-      const notes = chords[rarity] || chords.DEFAULT;
-      const big = notes.length > 3;
-
-      this.tone(58, 0.85, 0.26 * w, 'sine', 34);
-      this.noise(0.5, 0.16 * w, 'lowpass', 1800, 200);
-
+      const r = rank(rarity);
+      const notes = (CHORDS[rarity] || CHORDS.DEFAULT).map(NOTE);
+      this.kick(150, 40, 0.9, 0.5 * w);
+      this.noise(0.4, 0.14 * w, 'lowpass', 2600, 220, 0, { wet: 0.25 });
+      // akord zvonu, rozlozeny jako arpeggio a rozprostreny do sterea
       notes.forEach((f, i) => {
-        this.tone(f, big ? 1.5 : 0.9, 0.085 * w, 'triangle', null, i * 0.055);
-        if (big) this.tone(f * 2, 2.1, 0.03 * w, 'sine', null, 0.22 + i * 0.06);
+        const pan = notes.length > 1 ? (i / (notes.length - 1) - 0.5) * 0.9 : 0;
+        this.bell(f, 1.1 + r * 0.35, (0.05 + r * 0.004) * w, i * (0.035 + r * 0.006), { pan });
       });
-
-      if (big) {
-        this.noise(1.6, 0.05 * w, 'highpass', 4000, 9000, 0.18);
-        this.tone(notes[0] / 2, 2.2, 0.05 * w, 'sine', null, 0.1);
+      if (w >= 0.5) {
+        this.pad(notes.slice(0, 4), 1.6 + r * 0.5, 0.035 * w, 0.02, { cutoff: 1400 + r * 500 });
+      }
+      if (r >= 2 && w >= 0.5) {
+        // trpyt nahore a vzduch, ktery se rozplyne v dozvuku
+        notes.slice(-4).forEach((f, i) => this.bell(f * 2, 2.2, 0.018 * w, 0.25 + i * 0.07, { wet: 0.75, pan: i % 2 ? 0.6 : -0.6, index: 1.2 }));
+        this.noise(2.2, 0.045 * w, 'highpass', 5000, 11000, 0.12, { attack: 0.3, wet: 0.7 });
       }
     },
 
-    /** A card turning in the cascade - the rarer, the higher and longer. */
-    /** Revealing what hides behind the rarity: a shimmer, higher and fuller for rare items. */
+    /** Revealing what hides behind the rarity: a sparkle, higher and longer for rare items. */
     unveil(rarityRank) {
       const r = rarityRank || 0;
-      this.noise(0.4, 0.05 + r * 0.015, 'highpass', 2400, 9500);
-      this.tone(620 + r * 105, 0.32, 0.045 + r * 0.01, 'triangle', 930 + r * 150);
-      if (r >= 2) this.tone(1240 + r * 150, 0.6, 0.025, 'sine', null, 0.08);
+      const count = 2 + Math.min(r, 5);
+      for (let i = 0; i < count; i++) {
+        this.bell(NOTE(SPARKLE[i]), 0.45 + r * 0.12, 0.028 + r * 0.006, i * 0.045, { pan: i % 2 ? 0.35 : -0.35, wet: 0.5, index: 1.3 });
+      }
+      this.noise(0.4 + r * 0.1, 0.03 + r * 0.01, 'highpass', 4000, 9500, 0, { attack: 0.06, wet: 0.5 });
     },
 
+    /** A card turning: a soft swish and a knock - the rarer, the higher. */
     flip(rarityRank) {
-      this.noise(0.05, 0.07, 'bandpass', 1800 + rarityRank * 400);
-      this.tone(240 + rarityRank * 90, 0.14, 0.05, 'triangle');
+      const r = rarityRank || 0;
+      this.noise(0.11, 0.14, 'bandpass', 1100, 3800 + r * 500, 0, { q: 1.6, attack: 0.03, wet: 0.12 });
+      this.tone(320 + r * 70, 0.09, 0.055, 'sine', 200 + r * 40, 0.04, { wet: 0.1 });
     },
 
     /** The gate around the whole reveal opening and closing. */
     gateOpen() {
-      this.tone(130, 0.55, 0.13, 'sine', 62);
-      this.noise(0.55, 0.12, 'highpass', 200, 2800);
-      this.tone(520, 0.3, 0.045, 'triangle', 900, 0.05);
+      this.noise(0.7, 0.08, 'highpass', 300, 3200, 0, { attack: 0.22, wet: 0.45, pan: [-0.3, 0.3] });
+      this.kick(95, 42, 0.7, 0.2, 0, { wet: 0.3 });
+      this.bell(NOTE(7), 1.2, 0.025, 0.1, { wet: 0.7 });
+      this.bell(NOTE(14), 1.3, 0.018, 0.17, { wet: 0.7, pan: 0.3 });
     },
 
     gateClose() {
-      this.tone(96, 0.42, 0.14, 'sine', 46);
-      this.noise(0.32, 0.09, 'lowpass', 2400, 300);
+      this.noise(0.45, 0.08, 'lowpass', 3200, 240, 0, { attack: 0.04, wet: 0.3, pan: [0.3, -0.3] });
+      this.kick(85, 38, 0.5, 0.18, 0.02, { wet: 0.25 });
     },
 
-    unlockCharge(sec) {
-      this.tone(70, sec, 0.11, 'sawtooth', 300);
-      this.tone(210, sec, 0.05, 'sine', 900);
-      this.noise(sec, 0.05, 'bandpass', 400, 3200);
-      for (let i = 0; i < 5; i++) this.tone(660 + i * 120, 0.16, 0.04, 'sine', null, sec * (0.3 + i * 0.13));
-    },
+    unlockCharge(sec) { this.riser(sec, 0.14); },
 
     // --- reroll ---
 
-    /** Placing a shard on the altar - each one a little higher. */
+    /** Placing a shard on the altar - stone on stone, each one a little higher. */
     rrPlace(i) {
-      this.tone(92 - i * 9, 0.4, 0.17, 'sine', 52);
-      this.noise(0.14, 0.09, 'bandpass', 900 + i * 280);
-      this.tone(330 * Math.pow(1.26, i), 0.6, 0.045, 'triangle', null, 0.04);
+      this.kick(120 - i * 10, 44, 0.5, 0.3, 0, { wet: 0.25 });
+      this.noise(0.08, 0.1, 'bandpass', 1300 + i * 300, null, 0, { q: 4, wet: 0.2 });
+      this.bell(NOTE([0, 5, 7][i] || 12), 1.0, 0.04, 0.03, { pan: (i - 1) * 0.4 });
     },
 
-    /** The vortex: two detuned saws and noise, all rising and speeding up. */
+    /** The vortex: a riser with a throb that speeds up underneath. */
     rrVortex(sec) {
-      this.tone(52, sec, 0.12, 'sawtooth', 470);
-      this.tone(55, sec, 0.07, 'sawtooth', 495);
-      this.noise(sec, 0.08, 'bandpass', 220, 5200);
-      for (let i = 0; i < 9; i++) {
-        this.tone(480 + i * 95, 0.08, 0.03, 'square', null, sec * (0.3 + i * 0.075));
-      }
+      const ctx = this.wake();
+      if (!ctx) return;
+      this.riser(sec, 0.13, { quiet: true });
+      const t = ctx.currentTime;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.setValueAtTime(240, t);
+      lp.frequency.exponentialRampToValueAtTime(1600, t + sec);
+      const vca = ctx.createGain();
+      vca.gain.value = 0.07;
+      const lfo = ctx.createOscillator();
+      lfo.frequency.setValueAtTime(2.5, t);
+      lfo.frequency.exponentialRampToValueAtTime(16, t + sec);
+      const depth = ctx.createGain();
+      depth.gain.value = 0.065;
+      lfo.connect(depth).connect(vca.gain);
+      const end = ctx.createGain();
+      this.env(end.gain, t, 1, sec * 0.5, sec + 0.1);
+      lp.connect(vca).connect(end);
+      this.out(end, t, sec, { wet: 0.25 });
+      const srcs = [lfo];
+      [NOTE(-31), NOTE(-31) * 1.01].forEach((f) => {
+        const o = ctx.createOscillator();
+        o.type = 'sawtooth';
+        o.frequency.setValueAtTime(f, t);
+        o.frequency.exponentialRampToValueAtTime(f * 2, t + sec);
+        o.connect(lp);
+        srcs.push(o);
+      });
+      srcs.forEach((s) => { s.start(t); s.stop(t + sec + 0.2); });
     },
 
-    /** The collapse into the core. */
+    /** The collapse into the core: everything sucked into one deep hit. */
     rrImplode() {
-      this.tone(40, 1.7, 0.36, 'sine', 23);
-      this.noise(0.95, 0.25, 'lowpass', 4200, 110);
-      this.noise(0.22, 0.12, 'highpass', 2200, 9500);
+      this.kick(220, 28, 1.8, 0.6, 0, { wet: 0.35 });
+      this.noise(1.0, 0.22, 'lowpass', 4500, 100, 0, { wet: 0.35 });
+      this.noise(0.25, 0.1, 'highpass', 2200, 9500, 0, { wet: 0.4 });
+      this.bell(NOTE(-12), 2.4, 0.04, 0.05, { wet: 0.7, index: 3 });
     },
 
     /** A skin flashing by in the portal; `p` 0..1 = how far along we are. */
     rrFlick(p) {
-      this.noise(0.03 + 0.05 * p, 0.05 + 0.1 * p, 'bandpass', 3300 - 1900 * p);
-      this.tone(420 + 820 * p, 0.06 + 0.09 * p, 0.028 + 0.045 * p, 'triangle');
+      this.noise(0.03 + 0.04 * p, 0.05 + 0.08 * p, 'bandpass', 3300 - 1500 * p, null, 0, { q: 3, wet: 0.15 });
+      this.bell(NOTE(SPARKLE[Math.min(SPARKLE.length - 1, Math.round(p * 6))]), 0.14 + 0.25 * p, 0.018 + 0.025 * p, 0, { wet: 0.35, pan: (Math.random() - 0.5) * 0.6 });
     },
 
+    // --- the opening styles (vault, warp, pack, shrine) ---
+
+    /** Something heavy hits the floor. */
+    thud() {
+      this.kick(110, 32, 1.1, 0.6, 0, { wet: 0.3 });
+      this.noise(0.55, 0.2, 'lowpass', 1300, 90, 0, { wet: 0.3 });
+      this.noise(0.12, 0.06, 'bandpass', 2400, 900, 0.01, { q: 2, wet: 0.2 });
+    },
+
+    /** One step of the rarity climb - a hit and a bell a step higher, the last one rings out. */
+    climb(i, last) {
+      const s = CLIMB_STEPS[Math.min(i, CLIMB_STEPS.length - 1)];
+      this.kick(100 + i * 10, 44, last ? 0.9 : 0.5, 0.3 + i * 0.03, 0, { wet: 0.3 });
+      this.noise(0.22, 0.05 + i * 0.01, 'bandpass', 700, 3200 + i * 700, 0, { q: 1.3, attack: 0.06, wet: 0.3 });
+      this.bell(NOTE(s), last ? 2.2 : 0.8, 0.06, 0, { wet: 0.5 });
+      this.bell(NOTE(s + 12), last ? 2.4 : 0.9, 0.022, 0.03, { wet: 0.6, pan: i % 2 ? 0.4 : -0.4, index: 1.1 });
+      if (last) this.pad([NOTE(s - 24), NOTE(s - 17), NOTE(s - 12)], 2.4, 0.04, 0, { cutoff: 1500 });
+    },
+
+    /** The held breath before the last step of a rare drop. */
+    heartbeat() {
+      this.kick(72, 36, 0.28, 0.42, 0, { wet: 0.15 });
+      this.kick(64, 34, 0.34, 0.34, 0.24, { wet: 0.15 });
+    },
+
+    /** The big release: the landing chord on a sub drop, a blast and air that hangs in the hall. */
+    burst(rarity) {
+      this.land(rarity, 1);
+      this.kick(70, 24, 2.0, 0.42, 0.02, { wet: 0.3 });
+      this.noise(1.3, 0.24, 'lowpass', 6000, 140, 0, { wet: 0.4 });
+      this.noise(1.6, 0.09, 'highpass', 1600, 9500, 0.05, { wet: 0.65, pan: [0.4, -0.4] });
+    },
+
+    /** Foil tearing: a run of tiny crackles and a bright rip. */
+    tear() {
+      for (let i = 0; i < 9; i++) {
+        this.noise(0.03, 0.08 + Math.random() * 0.06, 'bandpass', 2400 + Math.random() * 3600, null, i * 0.028, { q: 3, wet: 0.1, pan: -0.4 + i * 0.1 });
+      }
+      this.noise(0.3, 0.12, 'highpass', 3000, 9000, 0.04, { attack: 0.05, wet: 0.25, pan: [-0.4, 0.5] });
+    },
+
+    /** The jump to hyperspace. */
+    warp(sec) { this.rrVortex(sec); },
+
     unlockBurst(rarity) {
-      this.tone(48, 1.3, 0.3, 'sine', 28);
-      this.noise(0.7, 0.2, 'lowpass', 3000, 180);
-      const notes = (rarity === 'ULTIMATE' || rarity === 'MYTHIC')
-        ? [523, 659, 784, 1046, 1568]
-        : [440, 554, 659, 880];
-      notes.forEach((f, i) => {
-        this.tone(f, 2.2, 0.08, 'triangle', null, i * 0.06);
-        this.tone(f * 2, 2.6, 0.028, 'sine', null, 0.3 + i * 0.07);
-      });
-      this.noise(2.0, 0.055, 'highpass', 3500, 10000, 0.15);
+      this.burst(rarity === 'DEFAULT' ? 'EPIC' : rarity);
     },
   };
 
@@ -342,6 +732,45 @@ globalThis.Reel = (function () {
   }
 
   const GEM = (r) => `/lcu/lol-game-data/assets/v1/rarity-gem-icons/${String(r).toLowerCase()}.png`;
+
+  /**
+   * A tween on requestAnimationFrame; `onFrame(t)` gets 0..1. Skip ends it at 1
+   * right away, so the scene is left in its final state.
+   */
+  function tween(ms, onFrame) {
+    return new Promise((resolve) => {
+      const t0 = performance.now();
+      (function frame(now) {
+        const t = skipRequested || ms <= 0 ? 1 : clamp((now - t0) / ms, 0, 1);
+        onFrame(t);
+        if (t < 1) requestAnimationFrame(frame);
+        else resolve();
+      })(t0);
+    });
+  }
+
+  /**
+   * The whole scene leans a little towards the mouse - with the perspective of
+   * the reels, the floor and the cards it sells the depth. Not with reduced motion.
+   */
+  function attachTilt(host) {
+    if (!host || Motion.fast || typeof host.addEventListener !== 'function') return;
+    host.classList.add('is-3d');
+    if (host._tilt) return;
+    host._tilt = true;
+    host.addEventListener('pointermove', (e) => {
+      const r = typeof host.getBoundingClientRect === 'function' ? host.getBoundingClientRect() : null;
+      if (!r || !r.width || !r.height) return;
+      const nx = clamp((e.clientX - r.left) / r.width - 0.5, -0.5, 0.5);
+      const ny = clamp((e.clientY - r.top) / r.height - 0.5, -0.5, 0.5);
+      host.style.setProperty('--tilt-y', `${(nx * 6).toFixed(2)}deg`);
+      host.style.setProperty('--tilt-x', `${(-ny * 5).toFixed(2)}deg`);
+    });
+    host.addEventListener('pointerleave', () => {
+      host.style.setProperty('--tilt-y', '0deg');
+      host.style.setProperty('--tilt-x', '0deg');
+    });
+  }
 
   /**
    * The side of a card that shows the rarity only - the client's gem and the
@@ -432,11 +861,13 @@ globalThis.Reel = (function () {
     // gold until something lands - otherwise the glow would give away the best drop at the start
     stage.style.setProperty('--win', 'var(--gold)');
     stage.appendChild(makeEl('cine-glow'));
+    stage.appendChild(makeEl('cine-floor'));
 
     const built = rows.map((def) => {
       const row = makeEl('reel-row', `
         <div class="reel-window">
           <div class="reel-strip"></div>
+          <div class="reel-gloss"></div>
           <div class="reel-scan"></div>
           <div class="reel-marker"></div>
           <div class="reel-fade left"></div>
@@ -459,6 +890,7 @@ globalThis.Reel = (function () {
 
     host.innerHTML = '';
     host.appendChild(stage);
+    attachTilt(host);
 
     // where each reel should land
     const jitterMax = geo.stride * 0.5;
@@ -466,24 +898,57 @@ globalThis.Reel = (function () {
       // the width comes from the real element, not window.innerWidth - that counts
       // the scrollbar too and the winner would land next to the marker
       const w = b.windowEl.clientWidth || vp.w;
+      b.w = w;
       b.end = -(WIN_AT * geo.stride + geo.stride / 2 - w / 2 + (Math.random() - 0.5) * jitterMax);
       b.duration = Motion.t(SPIN_BASE) + i * Motion.t(SPIN_STEP);
       b.landed = false;
+      // the drum: the tiles sit on a cylinder whose front fills the window
+      b.R = Math.max(220, w * 0.53);
+      b.tiles = Array.from(b.strip.children || []);
+      b.strip.style.setProperty('--persp', `${Math.round(b.R * 2.4)}px`);
+      layoutDrum(b, 0);
     });
 
+    /**
+     * Puts every tile on the drum for the scroll position x (the same x the
+     * flat strip used to have, so the landing maths did not change). A tile
+     * x pixels from the centre sits at the angle x / R on the cylinder; past
+     * 90 degrees it would show its back, so it is hidden.
+     */
+    function layoutDrum(b, x) {
+      b.x = x;
+      const half = b.w / 2;
+      for (let k = 0; k < b.tiles.length; k++) {
+        const tile = b.tiles[k];
+        const phi = (x + k * geo.stride + geo.tileW / 2 - half) / b.R;
+        if (Math.abs(phi) > 1.62) {
+          if (tile._vis !== false) { tile.style.visibility = 'hidden'; tile._vis = false; }
+          continue;
+        }
+        if (tile._vis !== true) { tile.style.visibility = ''; tile._vis = true; }
+        tile.style.transform = `translateZ(${-b.R}px) rotateY(${phi.toFixed(4)}rad) translateZ(${b.R}px)`;
+        tile.style.setProperty('--sh', (1 - Math.cos(phi)).toFixed(3));
+      }
+    }
+
     const lastIndex = built.length - 1;
+    const WINDUP = geo.stride * 0.42;   // the drum is pulled back before it is let go
 
     return (async () => {
-      // --- 1) the breath in ---
+      // --- 1) the breath in: the drums wind back ---
       built.forEach((b) => b.windowEl.classList.add('is-charging'));
       Sfx.chargeUp(Motion.t(CHARGE) / 1000);
-      await wait(Motion.t(CHARGE));
+      await tween(Motion.t(CHARGE), (t) => {
+        const back = WINDUP * Math.sin(t * Math.PI / 2) * (1 - 0.25 * t * t);
+        built.forEach((b) => layoutDrum(b, back));
+      });
       built.forEach((b) => b.windowEl.classList.remove('is-charging'));
 
       // --- 2) the run ---
       if (!skipRequested) Sfx.whoosh();
       const rum = Sfx.rumble();
-      built.forEach((b) => b.windowEl.classList.add('is-spinning'));
+      built.forEach((b) => { b.windowEl.classList.add('is-spinning'); b.start = b.x || 0; });
+      stage.classList.add('is-moving');
 
       await new Promise((resolve) => {
         const t0 = performance.now();
@@ -493,7 +958,7 @@ globalThis.Reel = (function () {
         function landRow(b, i) {
           if (b.landed) return;
           b.landed = true;
-          b.strip.style.transform = `translateX(${b.end}px)`;
+          layoutDrum(b, b.end);
           b.strip.style.filter = 'none';
           b.windowEl.classList.remove('is-spinning');
           const win = b.strip.querySelector('.is-winner');
@@ -506,6 +971,7 @@ globalThis.Reel = (function () {
             stage.classList.add('is-hit');
             setTimeout(() => stage.classList.remove('is-hit'), 460);
           }
+          if (built.every((x) => x.landed)) stage.classList.remove('is-moving');
         }
 
         function frame(now) {
@@ -522,9 +988,9 @@ globalThis.Reel = (function () {
             if (b.landed) return;
             const t = clamp(elapsed / b.duration, 0, 1);
             const eased = 1 - Math.pow(1 - t, 4.2);   // a quick start and a long landing
-            const x = b.end * eased;
+            const x = b.start + (b.end - b.start) * eased;
 
-            b.strip.style.transform = `translateX(${x}px)`;
+            layoutDrum(b, x);
 
             if (i === lastIndex) {
               // the last reel drives the blur and the sound - it ticks right to the end
@@ -587,9 +1053,10 @@ globalThis.Reel = (function () {
     const stage = makeEl('cascade-stage');
     stage.style.setProperty('--win', rarityVar(best.rarity));
     stage.appendChild(makeEl('cine-glow'));
+    stage.appendChild(makeEl('cine-floor'));
 
     const grid = makeEl('cascade-grid');
-    const cards = drops.map((d) => {
+    const cards = drops.map((d, i) => {
       const card = makeEl(`flip rare-${d.rarity || 'DEFAULT'}`, `
         <div class="flip-in">
           <div class="flip-back"><span class="flip-hex"></span></div>
@@ -602,6 +1069,8 @@ globalThis.Reel = (function () {
           </div>
         </div>`);
       card.style.setProperty('--win', rarityVar(d.rarity));
+      // the cards are dealt out of the depth one after another (CSS, capped so a big pile does not drag)
+      card.style.setProperty('--deal', `${Math.min(i * 32, 520)}ms`);
       grid.appendChild(card);
       return { card, drop: d };
     });
@@ -609,6 +1078,7 @@ globalThis.Reel = (function () {
     stage.appendChild(grid);
     host.innerHTML = '';
     host.appendChild(stage);
+    attachTilt(host);
 
     return (async () => {
       // many cards = brisker, so it does not drag on
@@ -718,12 +1188,16 @@ globalThis.Reel = (function () {
 
     const stage = makeEl('unlock-stage', `
       <div class="cine-glow"></div>
+      <div class="cine-floor"></div>
       <div class="unlock-rings"><i></i><i></i><i></i></div>
       <div class="unlock-motes"></div>
-      <div class="unlock-card${iconLike ? ' is-icon' : ''}">
-        ${drop.img ? `<img src="${esc(drop.img)}" alt="" onerror="this.style.display='none'">` : ''}
-        <div class="unlock-sheen"></div>
-        <div class="unlock-frame"><i></i><i></i><i></i><i></i></div>
+      <div class="unlock-spin">
+        <div class="unlock-card${iconLike ? ' is-icon' : ''}">
+          ${drop.img ? `<img src="${esc(drop.img)}" alt="" onerror="this.style.display='none'">` : ''}
+          <div class="unlock-sheen"></div>
+          <div class="unlock-frame"><i></i><i></i><i></i><i></i></div>
+        </div>
+        <div class="unlock-back"><span class="flip-hex"></span></div>
       </div>
       <div class="unlock-shock"></div>
       <div class="unlock-flash"></div>
@@ -732,6 +1206,7 @@ globalThis.Reel = (function () {
 
     host.innerHTML = '';
     host.appendChild(stage);
+    attachTilt(host);
 
     const motes = stage.querySelector('.unlock-motes');
     const label = stage.querySelector('.unlock-label');
@@ -786,6 +1261,7 @@ globalThis.Reel = (function () {
 
     const stage = makeEl('rr-stage', `
       <div class="cine-glow"></div>
+      <div class="cine-floor"></div>
       <div class="rr-rays"></div>
       <div class="rr-rune"></div>
       <div class="rr-rune rr-rune-2"></div>
@@ -806,6 +1282,7 @@ globalThis.Reel = (function () {
 
     host.innerHTML = '';
     host.appendChild(stage);
+    attachTilt(host);
 
     const portal = stage.querySelector('.rr-portal');
     const portalImg = portal.querySelector('img');
@@ -832,8 +1309,12 @@ globalThis.Reel = (function () {
     const R = clamp(Math.min(vp.w, vp.h) * 0.26, 140, 280);
     const base = [-90, 30, 150].map((a) => (a * Math.PI) / 180);
 
-    const place = (c, x, y, scale, rot, blur, opacity) => {
-      c.style.transform = `translate(-50%, -50%) translate(${x}px, ${y}px) rotate(${rot}deg) scale(${scale})`;
+    // the stage has perspective: z towards the viewer, rotY turns the card in space.
+    // The stage is not preserve-3d (overflow: hidden flattens it), so in front of
+    // or behind the core is decided by z-index.
+    const place = (c, x, y, z, scale, rotY, rot, blur, opacity) => {
+      c.style.transform = `translate(-50%, -50%) translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, ${z.toFixed(1)}px) rotateY(${rotY.toFixed(1)}deg) rotate(${rot.toFixed(1)}deg) scale(${scale})`;
+      c.style.zIndex = z < -2 ? '2' : '4';
       c.style.filter = blur > 0.05 ? `blur(${blur.toFixed(2)}px)` : 'none';
       c.style.opacity = String(opacity);
     };
@@ -841,11 +1322,11 @@ globalThis.Reel = (function () {
     return (async () => {
       // --- 1) the altar: shards fly in from below into a triangle ---
       stage.classList.add('phase-offer');
-      cards.forEach((c, i) => place(c, Math.cos(base[i]) * R, Math.sin(base[i]) * R + 320, 0.55, 0, 0, 0));
+      cards.forEach((c, i) => place(c, Math.cos(base[i]) * R, Math.sin(base[i]) * R + 260, -520, 0.7, -40, 0, 0, 0));
       for (let i = 0; i < cards.length; i++) {
         await wait(Motion.t(i ? 260 : 140));
         cards[i].classList.add('is-placed');
-        place(cards[i], Math.cos(base[i]) * R, Math.sin(base[i]) * R, 1, 0, 0, 1);
+        place(cards[i], Math.cos(base[i]) * R, Math.sin(base[i]) * R, 0, 1, 0, 0, 0, 1);
         Sfx.rrPlace(i);
       }
       await wait(Motion.t(700));
@@ -863,15 +1344,20 @@ globalThis.Reel = (function () {
           const t = skipRequested ? 1 : clamp((now - t0) / VORTEX, 0, 1);
           const turn = 5.5 * Math.PI * 2 * Math.pow(t, 2.3);
           const r = R * (1 - Math.pow(t, 1.7));
+          // the orbit tips over into the depth: the lower half comes towards the viewer
+          const tilt = (68 * Math.min(1, t * 2.2)) * Math.PI / 180;
           cards.forEach((c, i) => {
             const a = base[i] + turn;
-            place(c, Math.cos(a) * r, Math.sin(a) * r,
+            const flatY = Math.sin(a) * r;
+            place(c, Math.cos(a) * r, flatY * Math.cos(tilt), flatY * Math.sin(tilt),
               1 - 0.8 * Math.pow(t, 1.4),
+              -Math.cos(a) * 38 * Math.min(1, t * 3),
               turn * 57.3 * 0.12,
               7 * t * t,
               1 - 0.75 * Math.pow(t, 3));
           });
           stage.style.setProperty('--charge', t.toFixed(3));
+          stage.style.setProperty('--tilt', `${(tilt * 180 / Math.PI).toFixed(1)}deg`);
           if (t < 1) requestAnimationFrame(frame);
           else resolve();
         }
@@ -895,6 +1381,8 @@ globalThis.Reel = (function () {
         const p = frames.length > 1 ? k / (frames.length - 1) : 1;
         portalImg.src = f.img || '';
         portal.style.setProperty('--flick', rarityVar(f.rarity));
+        // every flash turns the portal a little in space, calmer towards the end
+        portal.style.setProperty('--pry', `${((k % 2 ? 1 : -1) * 16 * (1 - p)).toFixed(1)}deg`);
         if (p > 0.8) portal.classList.add('is-closing');
         Sfx.rrFlick(p);
         if (k === frames.length - 1) break;
@@ -916,6 +1404,1615 @@ globalThis.Reel = (function () {
     })();
   }
 
+  // ======================================================================
+  //  OPENING STYLES (chests only - unlocking and rerolling keep their ceremonies)
+  // ======================================================================
+
+  /*
+   * The player picks how chests open (Settings, lootforge.revealStyle). Every
+   * style keeps the rules of the reels: the rarity shows first, the item only
+   * after it, Skip ends it at any moment and fast mode shortens it (Motion.t,
+   * CSS durations come in vars from here).
+   *
+   * Vault, Warp and Pack share the "rarity climb": the light steps up through
+   * the rarities and stops on the best one in the batch.
+   */
+  const STYLES = [
+    { id: 'shrine', name: 'Shrine', desc: 'The big one. Fly into a rendered 3D shrine, spin the chest, click to charge it up through the rarities and blow its lid off.' },
+    { id: 'reels', name: 'Reels', desc: 'Spinning 3D drums. The classic.' },
+    { id: 'vault', name: 'Vault', desc: 'A heavy chest slams down, glows up through the rarities and blows its lid off.' },
+    { id: 'warp', name: 'Warp', desc: 'A jump through hyperspace. Your loot comes flying at you out of the light.' },
+    { id: 'pack', name: 'Pack', desc: 'Tear open a holo pack and flip every card yourself.' },
+    { id: 'random', name: 'Surprise me', desc: 'A different style every time.' },
+  ];
+
+  const Style = {
+    get id() {
+      let v = null;
+      try { v = localStorage.getItem('lootforge.revealStyle'); } catch (_) { /* default */ }
+      return STYLES.some((s) => s.id === v) ? v : 'reels';
+    },
+    set id(v) {
+      if (STYLES.some((s) => s.id === v)) localStorage.setItem('lootforge.revealStyle', v);
+    },
+    /** The style for this opening ("random" picks one of the real ones). */
+    pick() {
+      const id = this.id;
+      if (id !== 'random') return id;
+      const pool = STYLES.map((s) => s.id).filter((s) => s !== 'random');
+      return pool[Math.floor(Math.random() * pool.length)];
+    },
+  };
+
+  /** Opens chests in the chosen style. The reels pick their own mode by the count. */
+  function open(drops, filler, host, style) {
+    // through the public object, so the tests can see which one ran
+    const s = style || Style.pick();
+    if (s === 'shrine') return api.shrine(drops, filler, host);
+    if (s === 'vault') return api.vault(drops, host);
+    if (s === 'warp') return api.warp(drops, host);
+    if (s === 'pack') return api.pack(drops, host);
+    if (drops.length === 1) return api.play(drops[0], filler, host);
+    if (drops.length <= MAX_ROWS) return api.playMulti(drops, filler, host);
+    return api.cascade(drops, host);
+  }
+
+  const bestOf = (drops) => drops.reduce((b, d) => (rank(d.rarity) > rank(b.rarity) ? d : b), drops[0]);
+  const CLIMB_LABEL = { ...RARITY_LABEL, DEFAULT: 'COMMON' };
+  const easeOutBack = (k) => { const c = 1.45; return 1 + (c + 1) * Math.pow(k - 1, 3) + c * Math.pow(k - 1, 2); };
+
+  /** Polled like wait(): until `cond()` holds, Skip comes, or `ms` runs out. */
+  function waitUntil(cond, ms) {
+    return new Promise((resolve) => {
+      const t0 = performance.now();
+      (function step() {
+        if (skipRequested || cond() || performance.now() - t0 >= ms) return resolve();
+        setTimeout(step, 40);
+      })();
+    });
+  }
+
+  /** Re-triggers a one-off CSS animation class (the reflow restarts it). */
+  function retrigger(el, cls) {
+    if (!el || !el.classList) return;
+    el.classList.remove(cls);
+    void el.offsetWidth;
+    el.classList.add(cls);
+  }
+
+  function hit(stage, rarity) {
+    retrigger(stage, 'is-hit');
+    setTimeout(() => stage.classList.remove('is-hit'), 480);
+    if (rank(rarity) >= 3) {
+      retrigger(stage, 'is-quake');
+      setTimeout(() => stage.classList.remove('is-quake'), 950);
+    }
+  }
+
+  const stageSize = (stage) => {
+    const vp = viewport();
+    return { W: stage.clientWidth || vp.w, H: stage.clientHeight || Math.min(vp.h * 0.68, 600) };
+  };
+
+  /** The big tier label of the climb. */
+  function setTier(el, text, final) {
+    el.textContent = text;
+    el.classList.toggle('is-final', !!final);
+    retrigger(el, 'is-slam');
+  }
+
+  /**
+   * The rarity climb. --glow and --win follow it, `onStep(i, top, last)` lets
+   * the style shake its chest or speed up its stars. Before the last step of a
+   * rare drop the scene holds its breath.
+   */
+  async function climb(stage, tier, best, onStep) {
+    const top = rank(best);
+    for (let i = 0; i <= top; i++) {
+      const r = RARITY_RANK[i];
+      const last = i === top;
+      if (last && top >= 2 && !skipRequested) {
+        stage.classList.add('is-breath');
+        Sfx.heartbeat();
+        await wait(Motion.t(420 + top * 80));
+        stage.classList.remove('is-breath');
+      }
+      const colour = i === 0 ? 'var(--gold)' : rarityVar(r);
+      stage.style.setProperty('--glow', colour);
+      stage.style.setProperty('--win', colour);
+      setTier(tier, CLIMB_LABEL[r] || r, last);
+      Sfx.climb(i, last);
+      if (onStep) onStep(i, top, last);
+      await wait(Motion.t(last ? 420 : 240 + i * 70));
+    }
+  }
+
+  // --- the cards the styles deal out ---
+
+  function cardInnerHtml(d) {
+    return `<div class="flip-in">
+      <div class="flip-back"><span class="flip-hex"></span></div>
+      <div class="flip-front">
+        <div class="flip-item">
+          ${d.img ? `<img src="${esc(d.img)}" alt="" onerror="this.style.display='none'">` : ''}
+          <span class="flip-name">${esc(d.name)}${d.count > 1 ? ` &times;${d.count}` : ''}</span>
+        </div>
+        ${rarityFaceHtml(d.rarity)}
+      </div>
+    </div>`;
+  }
+
+  /**
+   * Where the cards land: one big card, a row, or a few rows. Every row is a
+   * slight arc - the outer cards drop a little, lean outwards and turn
+   * towards the middle, so the spread has depth.
+   */
+  function cardLayout(n, W, H) {
+    if (n === 1) {
+      const cw = Math.min(W * 0.5, 640, H * 0.66 * 16 / 9);
+      return { cw, pos: [{ x: 0, y: -H * 0.03, z: 0, rz: 0, ry: 0 }] };
+    }
+    const gap = 18;
+    const cols = Math.min(8, n <= 5 ? n : Math.ceil(Math.sqrt(n * 2.2)));
+    const rows = Math.ceil(n / cols);
+    let cw = Math.min((W * 0.9 - (cols - 1) * gap) / cols, n <= 5 ? 300 : 230);
+    cw = Math.max(70, Math.min(cw, ((H * 0.84 - (rows - 1) * gap) / rows) * 16 / 9));
+    const ch = cw * 9 / 16;
+    const pos = [];
+    for (let i = 0; i < n; i++) {
+      const r = Math.floor(i / cols);
+      const inRow = r === rows - 1 ? n - r * cols : cols;
+      const c = i - r * cols;
+      const u = inRow > 1 ? (c - (inRow - 1) / 2) / ((inRow - 1) / 2) : 0;   // -1 .. 1 across the row
+      pos.push({
+        x: (c - (inRow - 1) / 2) * (cw + gap),
+        y: (r - (rows - 1) / 2) * (ch + gap) + u * u * ch * 0.16,
+        z: -Math.abs(u) * 40,
+        rz: u * 4,
+        ry: -u * 12,
+      });
+    }
+    return { cw, pos };
+  }
+
+  function placeCard(el, p) {
+    el.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, ${p.z.toFixed(1)}px) `
+      + `rotateX(${p.rx.toFixed(1)}deg) rotateY(${p.ry.toFixed(1)}deg) rotateZ(${p.rz.toFixed(1)}deg) scale(${p.s.toFixed(3)})`;
+    el.style.opacity = String(p.o);
+  }
+
+  function buildCards(drops, stage, cw) {
+    const solo = drops.length === 1;
+    return drops.map((d, i) => {
+      const r = d.rarity || 'DEFAULT';
+      const el = makeEl(`ox-card rare-${r}${solo ? ' is-solo' : ''}`);
+      el.style.setProperty('--cw', `${Math.round(cw)}px`);
+      el.style.setProperty('--win', rarityVar(r));
+      el.style.zIndex = String(10 + i);
+      el.style.opacity = '0';
+      const flip = makeEl(`flip is-free rare-${r}${d.icon ? ' is-icon' : ''}`, cardInnerHtml(d));
+      flip.style.setProperty('--win', rarityVar(r));
+      el.appendChild(flip);
+      stage.appendChild(el);
+      return { el, flip, drop: d, solo };
+    });
+  }
+
+  /**
+   * Flies the cards from `from` to their places. `arc` throws them up and over
+   * (out of the chest, the pack), `depth` brings them at the viewer out of the
+   * distance (the warp). They land with a small overshoot.
+   */
+  function flyCards(cards, layout, from, ms, kind) {
+    const n = cards.length;
+    const spread = Math.min(Motion.t(55) * n, Motion.t(520));
+    const per = Math.max(ms - spread, ms * 0.5);
+    cards.forEach((c, i) => {
+      c.delay = n > 1 ? (spread * i) / (n - 1) : 0;
+      c.to = layout.pos[i];
+      c.spin = (Math.random() - 0.5) * (kind === 'depth' ? 540 : 900);
+    });
+    if (n) Sfx.whoosh();
+    return tween(ms, (t) => {
+      const now = t * ms;
+      for (const c of cards) {
+        const k = t >= 1 ? 1 : clamp((now - c.delay) / per, 0, 1);
+        const e = easeOutBack(k);
+        const to = c.to;
+        let y = from.y + (to.y - from.y) * e;
+        if (kind === 'arc') y -= Math.sin(Math.PI * k) * 240;
+        placeCard(c.el, {
+          x: from.x + (to.x - from.x) * e,
+          y,
+          z: from.z + (to.z - from.z) * e,
+          rx: (1 - k) * (kind === 'depth' ? 40 : 75),
+          ry: to.ry * k,
+          rz: c.spin * (1 - k) + to.rz * k,
+          s: 0.18 + 0.82 * Math.min(1, k * 1.25),
+          o: k > 0 ? Math.min(1, k * 4) : 0,
+        });
+      }
+    });
+  }
+
+  function flipCard(c) {
+    if (c.open) return;
+    c.open = true;
+    c.el.classList.remove('has-aura');
+    c.flip.classList.add('is-open');
+    const r = rank(c.drop.rarity);
+    Sfx.flip(r);
+    if (r >= 1) {
+      c.flip.classList.add('is-rare');
+      Sfx.land(c.drop.rarity, 0.35);
+    }
+  }
+
+  function unveilCard(c, art) {
+    if (c.unveiled) return;
+    if (!c.open) flipCard(c);
+    c.unveiled = true;
+    c.flip.classList.add('is-unveiled');
+    const r = rank(c.drop.rarity);
+    Sfx.unveil(r);
+    if (r >= 1) shards(c.el, c.drop.rarity, 10 + r * 3, 90 + (c.solo ? 140 : 0));
+    // one big card gets the full artwork instead of the square crop
+    if (c.solo && art) showArt(c.flip.querySelector('.flip-item img'), art);
+  }
+
+  /** The best card floats out and the scene takes the hit. */
+  function crown(cards, stage, best) {
+    const top = cards.find((c) => c.drop === best);
+    if (!top) return;
+    top.flip.classList.add('is-top');
+    top.el.style.zIndex = '60';
+    hit(stage, best.rarity);
+    shards(top.el, best.rarity || 'DEFAULT', 22 + rank(best.rarity) * 4, 160 + (top.solo ? 160 : 0));
+    Sfx.land(best.rarity || 'DEFAULT', 1);
+  }
+
+  /** Face down -> the rarity -> the item: common ones in one wave, rare ones one by one. */
+  async function revealCards(cards, stage, best, art) {
+    const n = cards.length;
+    const step = Motion.t(n > 20 ? 55 : n > 12 ? 85 : 130);
+    await wait(skipRequested ? 0 : Motion.t(160));
+    for (const c of cards) {
+      flipCard(c);
+      await wait(skipRequested ? 0 : (rank(c.drop.rarity) >= 1 ? step + Motion.t(150) : step));
+    }
+    await wait(skipRequested ? 0 : Motion.t(n === 1 ? 650 : 480));
+
+    const commons = cards.filter((c) => rank(c.drop.rarity) === 0);
+    const rares = cards.filter((c) => rank(c.drop.rarity) >= 1)
+      .sort((a, b) => rank(a.drop.rarity) - rank(b.drop.rarity));
+    if (commons.length) {
+      commons.forEach((c, i) => c.flip.style.setProperty('--ud', `${Math.min(i * 45, 700)}ms`));
+      commons.forEach((c) => unveilCard(c, art));
+      await wait(skipRequested ? 0 : Motion.t(420 + Math.min(commons.length * 45, 700)));
+    }
+    for (const c of rares) {
+      unveilCard(c, art);
+      await wait(skipRequested ? 0 : Motion.t(440 + rank(c.drop.rarity) * 60));
+    }
+    crown(cards, stage, best);
+    await wait(skipRequested ? 60 : Motion.t(800));
+  }
+
+  // --- VAULT ---------------------------------------------------------------
+
+  /*
+   * The chest is a real CSS box: five faces and a lid of six, hinged on its
+   * back edge. It falls, lands with a quake, rattles harder with every step of
+   * the climb while light leaks out of the seams, and the lid blows off.
+   */
+  const VAULT_HTML = `
+    <div class="cine-glow"></div>
+    <div class="cine-floor"></div>
+    <div class="ox-rays"></div>
+    <div class="vx-beam"></div>
+    <div class="vx-shadow"></div>
+    <div class="vx-drop"><div class="vx-shake"><div class="vx-turn"><div class="vx-chest">
+      <div class="vx-face vx-front"><i class="vx-emblem"></i></div>
+      <div class="vx-face vx-back"></div>
+      <div class="vx-face vx-left"></div>
+      <div class="vx-face vx-right"></div>
+      <div class="vx-face vx-bottom"></div>
+      <div class="vx-core"></div>
+      <div class="vx-lid">
+        <div class="vx-face vx-lf"></div>
+        <div class="vx-face vx-lb"></div>
+        <div class="vx-face vx-ll"></div>
+        <div class="vx-face vx-lr"></div>
+        <div class="vx-face vx-lt"><i class="vx-emblem"></i></div>
+        <div class="vx-face vx-lu"></div>
+      </div>
+    </div></div></div></div>
+    <div class="ox-vignette"></div>
+    <div class="ox-shock"></div>
+    <div class="ox-flash"></div>`;
+
+  function vault(drops, host) {
+    skipRequested = false;
+    const best = bestOf(drops);
+    const art = drops.length === 1 ? preloadArt(drops[0]) : null;
+
+    const stage = makeEl('ox-stage vx-stage', VAULT_HTML);
+    stage.style.setProperty('--win', 'var(--gold)');
+    stage.style.setProperty('--glow', 'var(--gold)');
+    stage.style.setProperty('--leak', '0');
+    stage.style.setProperty('--shake', '0');
+    stage.style.setProperty('--t-drop', `${Motion.t(560)}ms`);
+    stage.style.setProperty('--t-lid', `${Motion.t(700)}ms`);
+    const tier = makeEl('ox-tier');
+    stage.appendChild(tier);
+
+    host.innerHTML = '';
+    host.appendChild(stage);
+    attachTilt(host);
+    const chest = stage.querySelector('.vx-chest');
+
+    return (async () => {
+      // --- 1) the drop ---
+      stage.classList.add('phase-drop');
+      Sfx.whoosh();
+      await wait(Motion.t(560));
+      Sfx.thud();
+      shards(stage, 'GOLD', 18, 240);
+      hit(stage, 'DEFAULT');
+      await wait(skipRequested ? 0 : Motion.t(480));
+
+      // --- 2) the climb: light leaks out of the seams, the chest fights its lock ---
+      stage.classList.remove('phase-drop');
+      stage.classList.add('phase-charge');
+      await climb(stage, tier, best.rarity, (i, top) => {
+        stage.style.setProperty('--leak', (0.25 + 0.75 * (i + 1) / (top + 1)).toFixed(2));
+        stage.style.setProperty('--shake', (1 + i * 0.9).toFixed(1));
+        retrigger(chest, 'is-jolt');
+      });
+
+      // --- 3) the lid blows off ---
+      stage.classList.remove('phase-charge');
+      stage.classList.add('phase-burst');
+      stage.style.setProperty('--leak', '1');
+      Sfx.burst(best.rarity || 'DEFAULT');
+      shards(stage, best.rarity || 'DEFAULT', 28 + rank(best.rarity) * 8, 340);
+      hit(stage, best.rarity);
+      await wait(skipRequested ? 0 : Motion.t(700));
+
+      // --- 4) the cards fly out of it ---
+      stage.classList.add('phase-cards');
+      const { W, H } = stageSize(stage);
+      const layout = cardLayout(drops.length, W, H);
+      const cards = buildCards(drops, stage, layout.cw);
+      await flyCards(cards, layout, { x: 0, y: H * 0.1 - 60, z: 0 }, Motion.t(950), 'arc');
+
+      // --- 5) rarity first, then the items ---
+      await revealCards(cards, stage, best, art);
+    })();
+  }
+
+  // --- WARP ----------------------------------------------------------------
+
+  const RARITY_RGB = {
+    GOLD: [200, 170, 110], DEFAULT: [122, 139, 156], EPIC: [25, 201, 220], LEGENDARY: [232, 50, 58],
+    MYTHIC: [214, 42, 208], ULTIMATE: [240, 138, 20], TRANSCENDENT: [183, 155, 224], EXALTED: [212, 198, 90],
+  };
+
+  /** The colour for the canvas: the app's CSS variable when there is one, else the table. */
+  function rgbOf(rarity) {
+    try {
+      const v = getComputedStyle(document.documentElement).getPropertyValue(`--r-${String(rarity).toLowerCase()}`).trim();
+      const m = /^#([0-9a-f]{6})$/i.exec(v);
+      if (m) return [0, 2, 4].map((k) => parseInt(m[1].slice(k, k + 2), 16));
+    } catch (_) { /* the table below */ }
+    return (RARITY_RGB[rarity] || RARITY_RGB.GOLD).slice();
+  }
+
+  /**
+   * Hyperspace on a canvas: stars stream past as streaks (their length is the
+   * speed) and rings of the climb's colour rush through the tunnel. The loop
+   * ends a few seconds after `done`, or when the scene leaves the page.
+   */
+  function starfield(canvas, stage) {
+    const f = {
+      speed: 0.04, color: RARITY_RGB.GOLD.slice(), rings: [], done: false,
+      ring() { this.rings.push({ z: 1, color: this.color.slice() }); },
+    };
+    const ctx = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+    if (!ctx) return f;   // tests without a canvas - the scene works without the stars
+
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    let W = 0;
+    let H = 0;
+    const resize = () => {
+      W = canvas.clientWidth || 900;
+      H = canvas.clientHeight || 520;
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    resize();
+    const spawn = (z) => ({ x: Math.random() * 2 - 1, y: Math.random() * 2 - 1, z, pz: z });
+    const stars = Array.from({ length: 560 }, () => spawn(0.05 + Math.random() * 0.95));
+    const t0 = performance.now();
+    let last = t0;
+    let doneAt = 0;
+    let lastRing = 0;
+
+    (function frame(now) {
+      if (stage.isConnected === false) return;
+      if (f.done && !doneAt) doneAt = now;
+      if ((doneAt && now - doneAt > 5000) || now - t0 > 90000) return;
+      if (canvas.clientWidth && Math.abs(canvas.clientWidth - W) > 2) resize();
+      const dt = Math.min(50, now - last) / 16.7;
+      last = now;
+      const cx = W / 2;
+      const cy = H / 2;
+      const v = f.speed * 0.011 * dt;
+
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.fillStyle = `rgba(2, 4, 9, ${f.speed > 1 ? 0.24 : 0.42})`;
+      ctx.fillRect(0, 0, W, H);
+      ctx.globalCompositeOperation = 'lighter';
+
+      const [r, g, b] = f.color;
+      for (const s of stars) {
+        s.pz = s.z;
+        s.z -= v;
+        if (s.z <= 0.012) { Object.assign(s, spawn(1)); continue; }
+        const x1 = cx + (s.x / s.pz) * W * 0.5;
+        const y1 = cy + (s.y / s.pz) * H * 0.5;
+        const x2 = cx + (s.x / s.z) * W * 0.5;
+        const y2 = cy + (s.y / s.z) * H * 0.5;
+        if (x2 < -50 || x2 > W + 50 || y2 < -50 || y2 > H + 50) continue;
+        const near = 1 - s.z;
+        // near stars burn white, far ones carry the colour of the climb
+        const w = Math.min(1, near * 1.2);
+        ctx.strokeStyle = `rgba(${Math.round(r + (255 - r) * w)}, ${Math.round(g + (255 - g) * w)}, ${Math.round(b + (255 - b) * w)}, ${Math.min(1, 0.15 + near)})`;
+        ctx.lineWidth = 0.4 + near * 2.4;
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2 + 0.01, y2 + 0.01);
+        ctx.stroke();
+      }
+
+      // the tunnel: rings of light, more of them the faster we go
+      if (f.speed > 0.5 && now - lastRing > 300 / f.speed) { lastRing = now; f.ring(); }
+      const base = Math.min(W, H) * 0.09;
+      f.rings = f.rings.filter((ring) => {
+        ring.z -= v * 1.25;
+        if (ring.z <= 0.03) return false;
+        const rad = base / ring.z;
+        if (rad > Math.max(W, H) * 1.2) return false;
+        const a = Math.min(1, (1 - ring.z) * 1.4);
+        ctx.strokeStyle = `rgba(${ring.color[0]}, ${ring.color[1]}, ${ring.color[2]}, ${(a * 0.85).toFixed(3)})`;
+        ctx.lineWidth = 1 + (1 - ring.z) * 16;
+        ctx.beginPath();
+        ctx.ellipse(cx, cy, rad * 1.25, rad, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        return true;
+      });
+      requestAnimationFrame(frame);
+    })(t0);
+    return f;
+  }
+
+  function warp(drops, host) {
+    skipRequested = false;
+    const best = bestOf(drops);
+    const art = drops.length === 1 ? preloadArt(drops[0]) : null;
+
+    const stage = makeEl('ox-stage wp-stage', `
+      <canvas class="wp-canvas"></canvas>
+      <div class="wp-core"></div>
+      <div class="ox-rays"></div>
+      <div class="ox-vignette"></div>
+      <div class="ox-shock"></div>
+      <div class="ox-flash"></div>`);
+    stage.style.setProperty('--win', 'var(--gold)');
+    stage.style.setProperty('--glow', 'var(--gold)');
+    stage.style.setProperty('--speed', '0');
+    const tier = makeEl('ox-tier');
+    stage.appendChild(tier);
+
+    host.innerHTML = '';
+    host.appendChild(stage);
+    attachTilt(host);
+    const field = starfield(stage.querySelector('.wp-canvas'), stage);
+
+    return (async () => {
+      try {
+        // --- 1) ignition: the stars start to drift ---
+        stage.classList.add('phase-ignite');
+        Sfx.chargeUp(Motion.t(800) / 1000);
+        await tween(Motion.t(800), (t) => { field.speed = 0.05 + 0.4 * t * t; });
+
+        // --- 2) the jump: every step of the climb pushes harder ---
+        stage.classList.remove('phase-ignite');
+        stage.classList.add('phase-jump');
+        const top = rank(best.rarity);
+        Sfx.warp(Motion.t(1400 + top * 520) / 1000);
+        await climb(stage, tier, best.rarity, (i, n, last) => {
+          field.color = rgbOf(i === 0 ? 'GOLD' : RARITY_RANK[i]);
+          field.ring();
+          field.speed = 0.8 + i * 0.45 + (last ? 0.9 : 0);
+          stage.style.setProperty('--speed', Math.min(1, (i + 1) / 5).toFixed(2));
+          retrigger(stage, 'is-pulse');
+        });
+
+        // --- 3) out of the warp: a last surge, a flash, and silence ---
+        stage.classList.remove('phase-jump');
+        stage.classList.add('phase-exit');
+        field.speed = 4;
+        await wait(skipRequested ? 0 : Motion.t(260));
+        // out of the warp: the tunnel is gone (at this speed its rings would freeze mid-screen)
+        field.rings.length = 0;
+        field.speed = 0.03;
+        Sfx.burst(best.rarity || 'DEFAULT');
+        shards(stage, best.rarity || 'DEFAULT', 26 + top * 8, 360);
+        hit(stage, best.rarity);
+        await wait(skipRequested ? 0 : Motion.t(420));
+
+        // --- 4) the loot comes at you out of the depth ---
+        stage.classList.add('phase-cards');
+        const { W, H } = stageSize(stage);
+        const layout = cardLayout(drops.length, W, H);
+        const cards = buildCards(drops, stage, layout.cw);
+        await flyCards(cards, layout, { x: 0, y: 0, z: -2600 }, Motion.t(1000), 'depth');
+
+        await revealCards(cards, stage, best, art);
+      } finally {
+        field.done = true;
+      }
+    })();
+  }
+
+  // --- PACK ----------------------------------------------------------------
+
+  /*
+   * Interactive: the pack follows the mouse, a click tears it open and the
+   * cards are flipped by hand. Rare cards glow in their colour while still
+   * face down - the rarity first, again. Nobody has to click: the pack tears
+   * itself and the cards turn on their own after a while, and Skip or
+   * "Reveal all" turn everything at once.
+   */
+  function pack(drops, host) {
+    skipRequested = false;
+    const best = bestOf(drops);
+    const art = drops.length === 1 ? preloadArt(drops[0]) : null;
+    const n = drops.length;
+
+    const stage = makeEl('ox-stage pk-stage', `
+      <div class="cine-glow"></div>
+      <div class="cine-floor"></div>
+      <div class="ox-rays"></div>
+      <div class="pk-pack">
+        <div class="pk-tilt">
+          <div class="pk-body">
+            <div class="pk-foil"></div>
+            <div class="pk-logo"><i class="pk-gem"></i><b>LOOT</b><span>${n} ${n === 1 ? 'item' : 'items'}</span></div>
+          </div>
+          <div class="pk-strip"></div>
+          <div class="pk-light"></div>
+        </div>
+      </div>
+      <div class="ox-vignette"></div>
+      <div class="ox-shock"></div>
+      <div class="ox-flash"></div>
+      <div class="pk-hint">Click the pack to tear it open</div>`);
+    stage.style.setProperty('--win', 'var(--gold)');
+    stage.style.setProperty('--glow', 'var(--gold)');
+    stage.style.setProperty('--leak', '0');
+    stage.style.setProperty('--shake', '0');
+    const tier = makeEl('ox-tier');
+    stage.appendChild(tier);
+    const allBtn = document.createElement('button');
+    allBtn.className = 'ghost-btn pk-all';
+    allBtn.textContent = 'Reveal all';
+    allBtn.hidden = true;
+    stage.appendChild(allBtn);
+
+    host.innerHTML = '';
+    host.appendChild(stage);
+
+    const packEl = stage.querySelector('.pk-pack');
+    const hint = stage.querySelector('.pk-hint');
+    let torn = false;
+    let revealAll = false;
+    let lastTouch = performance.now();
+    packEl.addEventListener('click', () => { torn = true; });
+    allBtn.addEventListener('click', () => { revealAll = true; });
+    // the foil and the tilt follow the mouse
+    stage.addEventListener('pointermove', (e) => {
+      const r = typeof stage.getBoundingClientRect === 'function' ? stage.getBoundingClientRect() : null;
+      if (!r || !r.width) return;
+      stage.style.setProperty('--mx', clamp((e.clientX - r.left) / r.width, 0, 1).toFixed(3));
+      stage.style.setProperty('--my', clamp((e.clientY - r.top) / r.height, 0, 1).toFixed(3));
+    });
+
+    return (async () => {
+      // --- 1) the pack floats and waits for the click ---
+      stage.classList.add('phase-float');
+      Sfx.chargeUp(Motion.t(500) / 1000);
+      await waitUntil(() => torn, Motion.t(4500));
+
+      // --- 2) the climb: the pack bulges, light leaks out of the top seam ---
+      stage.classList.remove('phase-float');
+      stage.classList.add('phase-charge');
+      hint.textContent = '';
+      await climb(stage, tier, best.rarity, (i, top) => {
+        stage.style.setProperty('--leak', (0.25 + 0.75 * (i + 1) / (top + 1)).toFixed(2));
+        stage.style.setProperty('--shake', (1 + i * 0.8).toFixed(1));
+        retrigger(packEl, 'is-jolt');
+      });
+
+      // --- 3) the tear ---
+      stage.classList.remove('phase-charge');
+      stage.classList.add('phase-tear');
+      Sfx.tear();
+      Sfx.burst(best.rarity || 'DEFAULT');
+      shards(stage, best.rarity || 'DEFAULT', 24 + rank(best.rarity) * 8, 320);
+      hit(stage, best.rarity);
+      await wait(skipRequested ? 0 : Motion.t(620));
+
+      // --- 4) the cards slide out and spread ---
+      stage.classList.add('phase-cards');
+      const { W, H } = stageSize(stage);
+      const layout = cardLayout(n, W, H);
+      const cards = buildCards(drops, stage, layout.cw);
+      cards.forEach((c) => { if (rank(c.drop.rarity) >= 1) c.el.classList.add('has-aura'); });
+      await flyCards(cards, layout, { x: 0, y: -H * 0.08, z: 0 }, Motion.t(900), 'arc');
+
+      // --- 5) flip them yourself ---
+      const turn = async (c) => {
+        lastTouch = performance.now();
+        if (c.busy || c.unveiled) return;
+        c.busy = true;
+        flipCard(c);
+        await wait(skipRequested ? 0 : Motion.t(rank(c.drop.rarity) >= 1 ? 560 : 280));
+        unveilCard(c, art);
+      };
+      cards.forEach((c) => c.el.addEventListener('click', () => { turn(c); }));
+      hint.textContent = n === 1 ? 'Click the card' : 'Click the cards to flip them';
+      allBtn.hidden = n < 2;
+      stage.classList.add('is-picking');
+      lastTouch = performance.now();   // the patience counts from here, not from the tear
+      await waitUntil(() => revealAll || cards.every((c) => c.unveiled)
+        || performance.now() - lastTouch > Motion.t(9000), Infinity);
+
+      // whatever is left turns on its own - the rarest last
+      stage.classList.remove('is-picking');
+      allBtn.hidden = true;
+      hint.textContent = '';
+      const left = cards.filter((c) => !c.unveiled)
+        .sort((a, b) => rank(a.drop.rarity) - rank(b.drop.rarity));
+      for (const c of left) {
+        flipCard(c);
+        await wait(skipRequested ? 0 : Motion.t(rank(c.drop.rarity) >= 1 ? 420 : 110));
+        unveilCard(c, art);
+        await wait(skipRequested ? 0 : Motion.t(rank(c.drop.rarity) >= 1 ? 380 : 60));
+      }
+      await waitUntil(() => cards.every((c) => c.unveiled), Motion.t(1500));
+      crown(cards, stage, best);
+      await wait(skipRequested ? 60 : Motion.t(800));
+    })();
+  }
+
+  // --- SHRINE: a pre-rendered Blender scene you play with ----------------------
+
+  /*
+   * Rendered in Blender (scripts/shrine/), in four pieces the browser puts together:
+   *   intro.webm    the camera flies in between the pillars
+   *   loop.webm     the shrine WITHOUT the chest, seamlessly looping while the player plays
+   *   chest.webp    the chest alone in 72 turns - drawn over the loop, turned by the mouse
+   *   finale.webm   the lid blows off, the camera climbs and the shrine sinks into the dark
+   * Every video holds two layers stacked: the base and the magic light, white, split into
+   * channels (R the shrine, G veins tier 1, B veins tier 2+3; the chest's R/G/B = tiers 1/2/3).
+   * A WebGL shader tints the magic with the colour of the rarity, switches the vein tiers on
+   * as the player charges the chest up, blooms it, and adds the drifting fog, the sun of rays
+   * and the wave over the floor. Without WebGL2 or the files the reels open the chests.
+   *
+   * The player drags the chest to spin it (inertia, it leans when it stops hard), every click
+   * charges it one rarity up until the real one, the next click opens it. It waits for the
+   * player as long as it takes - only the fast mode charges and opens it by itself.
+   */
+  const SHRINE_DIR = 'shrine/';
+  // the physics of the chest - the same numbers as the Blender simulation
+  const SPIN = {
+    drag: 0.010, friction: 1.6, leanK: 90, leanC: 7, leanGain: 0.08, leanMax: 9 * Math.PI / 180,
+    lift: 0.018, glow: 0.22, bob: 0.035,
+  };
+  let shrineAssets = null;
+  let shrineWarmUntil = 0;
+
+  /** Everything at once, as blob URLs - the loop's jump back must never wait on the network. */
+  function loadShrine() {
+    if (shrineAssets) return shrineAssets;
+    const get = async (f) => {
+      const res = await fetch(SHRINE_DIR + f);
+      if (!res.ok) throw new Error(`${f}: ${res.status}`);
+      return res;
+    };
+    const blobUrl = async (f) => URL.createObjectURL(await (await get(f)).blob());
+    const image = (url) => new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error('shrine image'));
+      img.src = url;
+    });
+    shrineAssets = (async () => {
+      const meta = await (await get('shrine.json')).json();
+      const [intro, loop, finale, chest, magic] = await Promise.all(
+        ['intro.webm', 'loop.webm', 'finale.webm', 'chest.webp', 'chest-magic.webp'].map(blobUrl));
+      return { meta, urls: { intro, loop, finale }, chest: await image(chest), magic: await image(magic) };
+    })();
+    shrineAssets.catch(() => { shrineAssets = null; });
+    return shrineAssets;
+  }
+
+  function videoReady(video, ms) {
+    return new Promise((resolve, reject) => {
+      if (typeof video.play !== 'function' || typeof video.addEventListener !== 'function') return reject(new Error('no video'));
+      if (video.readyState >= 3) return resolve();
+      const timer = setTimeout(() => reject(new Error('video timeout')), ms);
+      video.addEventListener('canplay', () => { clearTimeout(timer); resolve(); }, { once: true });
+      video.addEventListener('error', () => { clearTimeout(timer); reject(new Error('video error')); }, { once: true });
+    });
+  }
+
+  function makeVideo(url) {
+    const v = document.createElement('video');
+    v.muted = true;
+    v.playsInline = true;
+    v.preload = 'auto';
+    v.src = url;
+    return v;
+  }
+
+  /** The pinhole camera of the render, to put 2D effects onto the 3D scene. */
+  function shrineCamera(cam, lens, sensor) {
+    const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const norm = (a) => { const l = Math.hypot(a[0], a[1], a[2]); return [a[0] / l, a[1] / l, a[2] / l]; };
+    const F = norm(sub(cam.target, cam.pos));
+    const R = norm(cross(F, [0, 0, 1]));
+    const U = cross(R, F);
+    const tanX = sensor / 2 / lens;
+    const aspect = 16 / 9;
+    return {
+      pos: cam.pos, F, R, U, tanX,
+      /** world -> [x, y] on the frame, 0..1, y down */
+      project(p) {
+        const d = sub(p, cam.pos);
+        const z = dot(d, F);
+        return [0.5 + 0.5 * dot(d, R) / (z * tanX), 0.5 - 0.5 * dot(d, U) / (z * tanX / aspect)];
+      },
+    };
+  }
+
+  const SHRINE_VS = `#version 300 es
+    uniform vec2 u_quad[4];
+    out vec2 v_uv;
+    void main() {
+      vec2 c = vec2[4](vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0), vec2(1.0, 1.0))[gl_VertexID];
+      v_uv = c;
+      vec2 p = u_quad[gl_VertexID];                    // 0..1 on the frame, y down
+      gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+    }`;
+
+  // the scene: base + tinted magic + bloom, fog, the sun of rays, the wave over the floor
+  const SHRINE_FS = `#version 300 es
+    precision highp float;
+    in vec2 v_uv;
+    out vec4 o;
+    uniform sampler2D u_vid;
+    uniform vec3 u_tint;
+    uniform float u_level, u_v1, u_v2, u_flash, u_time, u_fog;
+    uniform vec2 u_sun;
+    uniform float u_sunA, u_sunRot;
+    uniform vec3 u_camPos, u_camR, u_camU, u_camF;
+    uniform float u_tanX, u_floorZ, u_waveR, u_waveA;
+    float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+    float noise(vec2 p) {
+      vec2 i = floor(p), f = fract(p);
+      f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+    }
+    float fbm(vec2 p) { return 0.55 * noise(p) + 0.3 * noise(p * 2.1 + 3.7) + 0.15 * noise(p * 4.3 + 9.1); }
+    void main() {
+      vec2 uv = v_uv;
+      vec2 bUV = vec2(uv.x, uv.y * 0.5);
+      vec2 mUV = vec2(uv.x, 0.5 + uv.y * 0.5);
+      vec3 base = texture(u_vid, bUV).rgb;
+      vec3 m = texture(u_vid, mUV).rgb;
+      vec3 b = textureLod(u_vid, mUV, 3.5).rgb * 0.55 + textureLod(u_vid, mUV, 5.5).rgb * 0.6;
+      float env = (m.r + b.r * 1.2) * u_level;
+      float veins = (m.g + b.g) * u_v1 + (m.b + b.b) * u_v2;
+      vec3 col = base + u_tint * (env + veins);
+      // the wave runs out over the floor and lights the lines it crosses
+      vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+      vec3 dir = u_camF + u_camR * ndc.x * u_tanX + u_camU * ndc.y * u_tanX / (16.0 / 9.0);
+      if (dir.z < -0.001 && u_waveA > 0.0) {
+        vec3 p = u_camPos + dir * ((u_floorZ - u_camPos.z) / dir.z);
+        float d = (length(p.xy) - u_waveR) / 0.45;
+        col += u_tint * exp(-d * d) * u_waveA * (0.18 + 3.0 * (m.r + b.r));
+      }
+      // the sun of rays behind the chest
+      if (u_sunA > 0.0) {
+        vec2 d = (uv - u_sun) * vec2(16.0 / 9.0, 1.0);
+        float r = length(d);
+        float a = atan(d.y, d.x);
+        float rays = pow(max(0.0, cos(a * 18.0 + u_sunRot)), 6.0) + 0.6 * pow(max(0.0, cos(a * 29.0 - u_sunRot * 1.7)), 10.0);
+        col += u_sunA * (u_tint * rays * exp(-r * 2.6) * 1.4 + mix(u_tint, vec3(1.0), 0.5) * exp(-r * r * 40.0));
+      }
+      // the fog never stands still: two layers drifting against each other, thicker low down
+      vec2 q = uv * vec2(2.6, 1.6);
+      float f = fbm(q + vec2(u_time * 0.035, u_time * 0.006)) * fbm(q * 1.4 + vec2(-u_time * 0.05, 0.3));
+      float low = smoothstep(0.25, 0.95, uv.y) * 0.7 + 0.3;
+      col += vec3(0.42, 0.52, 0.68) * f * low * 0.16 * u_fog + u_tint * f * low * 0.05 * u_fog * u_level;
+      col += mix(u_tint, vec3(1.0), 0.45) * u_flash * 0.35;
+      o = vec4(col, 1.0);
+    }`;
+
+  // the chest: one turn of the atlas blended into the next, its veins by tier
+  const CHEST_FS = `#version 300 es
+    precision highp float;
+    in vec2 v_uv;
+    out vec4 o;
+    uniform sampler2D u_base, u_mag;
+    uniform vec4 u_a, u_b;          // the two cells of the atlas: x, y, w, h
+    uniform float u_mix, u_glow, u_light, u_alpha;
+    uniform vec3 u_tint, u_tiers;
+    void main() {
+      vec2 ua = u_a.xy + v_uv * u_a.zw, ub = u_b.xy + v_uv * u_b.zw;
+      vec4 c = mix(texture(u_base, ua), texture(u_base, ub), u_mix);
+      vec3 m = mix(texture(u_mag, ua).rgb + textureLod(u_mag, ua, 2.5).rgb * 0.8,
+                   texture(u_mag, ub).rgb + textureLod(u_mag, ub, 2.5).rgb * 0.8, u_mix);
+      vec3 glow = u_tint * dot(m, u_tiers) * u_glow;
+      o = vec4(c.rgb * c.a * u_light + glow, c.a) * u_alpha;
+    }`;
+
+  function shrineGL(gl, canvas, assets) {
+    const program = (fs) => {
+      const p = gl.createProgram();
+      for (const [type, src] of [[gl.VERTEX_SHADER, SHRINE_VS], [gl.FRAGMENT_SHADER, fs]]) {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+        gl.attachShader(p, s);
+      }
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+      const loc = {};
+      return { p, u: (n) => (n in loc ? loc[n] : (loc[n] = gl.getUniformLocation(p, n))) };
+    };
+    const texture = (src) => {
+      const t = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      if (src) {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+        gl.generateMipmap(gl.TEXTURE_2D);
+      }
+      return t;
+    };
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    const scene = program(SHRINE_FS);
+    const chest = program(CHEST_FS);
+    const vid = texture(null);
+    const atlasBase = texture(assets.chest);
+    const atlasMag = texture(assets.magic);
+    gl.bindVertexArray(gl.createVertexArray());
+    const full = new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]);
+    let lastVideo = null;
+    let lastTime = -1;
+
+    return {
+      /** Draws one frame. `s` is the whole look of the moment (see shrine()). */
+      draw(video, s) {
+        const dpr = Math.min(this.dpr || 1.5, window.devicePixelRatio || 1);
+        const cw = Math.max(2, Math.round(canvas.clientWidth * dpr));
+        const ch = Math.max(2, Math.round(canvas.clientHeight * dpr));
+        if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
+        gl.viewport(0, 0, cw, ch);
+        // a new video frame goes up (with its mipmaps - they are the bloom)
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, vid);
+        if (video.readyState >= 2 && (video !== lastVideo || video.currentTime !== lastTime)) {
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+          gl.generateMipmap(gl.TEXTURE_2D);
+          lastVideo = video;
+          lastTime = video.currentTime;
+        }
+        gl.disable(gl.BLEND);
+        gl.useProgram(scene.p);
+        const u = scene.u;
+        gl.uniform2fv(u('u_quad'), full);
+        gl.uniform1i(u('u_vid'), 0);
+        gl.uniform3fv(u('u_tint'), s.tint);
+        gl.uniform1f(u('u_level'), s.level);
+        gl.uniform1f(u('u_v1'), s.v1);
+        gl.uniform1f(u('u_v2'), s.v2);
+        gl.uniform1f(u('u_flash'), s.flash);
+        gl.uniform1f(u('u_time'), s.time);
+        gl.uniform1f(u('u_fog'), s.fog);
+        gl.uniform2fv(u('u_sun'), s.sun);
+        gl.uniform1f(u('u_sunA'), s.sunA);
+        gl.uniform1f(u('u_sunRot'), s.sunRot);
+        const c = s.cam;
+        gl.uniform3fv(u('u_camPos'), c.pos);
+        gl.uniform3fv(u('u_camR'), c.R);
+        gl.uniform3fv(u('u_camU'), c.U);
+        gl.uniform3fv(u('u_camF'), c.F);
+        gl.uniform1f(u('u_tanX'), c.tanX);
+        gl.uniform1f(u('u_floorZ'), s.floorZ);
+        gl.uniform1f(u('u_waveR'), s.waveR);
+        gl.uniform1f(u('u_waveA'), s.waveA);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+        if (!s.chest) return;
+        const k = s.chest;
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        gl.useProgram(chest.p);
+        const v = chest.u;
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, atlasBase);
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, atlasMag);
+        gl.uniform1i(v('u_base'), 1);
+        gl.uniform1i(v('u_mag'), 2);
+        gl.uniform2fv(v('u_quad'), k.quad);
+        gl.uniform4fv(v('u_a'), k.a);
+        gl.uniform4fv(v('u_b'), k.b);
+        gl.uniform1f(v('u_mix'), k.mix);
+        gl.uniform1f(v('u_glow'), k.glow);
+        gl.uniform1f(v('u_light'), k.light);
+        gl.uniform1f(v('u_alpha'), k.alpha == null ? 1 : k.alpha);
+        gl.uniform3fv(v('u_tint'), s.tint);
+        gl.uniform3fv(v('u_tiers'), k.tiers);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      },
+    };
+  }
+
+  // --- the cards (the approved clean design) ---
+
+  const CARD_W = 220;
+  const CARD_H = 317;
+  const CARD_PX = 440;          // pixels per metre at 3 m, where a card is drawn 1:1
+  const KIND_LABEL = {
+    SKIN_RENTAL: 'Skin shard', SKIN: 'Skin', CHAMPION_RENTAL: 'Champion shard', CHAMPION: 'Champion',
+    WARDSKIN_RENTAL: 'Ward skin shard', WARDSKIN: 'Ward skin', EMOTE: 'Emote', SUMMONERICON: 'Icon',
+    CURRENCY: 'Currency', CHEST: 'Chest', MATERIAL: 'Material', COMPANION: 'Little Legend',
+    TFT_MAP_SKIN: 'Arena skin', TFT_DAMAGE_SKIN: 'Boom', STATSTONE: 'Eternal', STATSTONE_SHARD: 'Eternal shard',
+  };
+  const smooth = (t) => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+  const backOut = (t, k = 1.25) => { t = clamp(t, 0, 1); return 1 + (k + 1) * (t - 1) ** 3 + k * (t - 1) ** 2; };
+  const bez = (a, b, c, d, t) => { const u = 1 - t; return a * u * u * u + b * 3 * u * u * t + c * 3 * u * t * t + d * t * t * t; };
+
+  /** The same thing several times becomes one card with a count (by name, like the summary). */
+  function mergeDrops(drops) {
+    const merged = new Map();
+    for (const d of drops) {
+      const key = `${d.type}|${d.name}|${d.rarity}`;
+      const prev = merged.get(key);
+      if (prev) prev.count += d.count || 1;
+      else merged.set(key, { ...d, count: d.count || 1 });
+    }
+    return [...merged.values()];
+  }
+
+  /**
+   * Where the cards land: one big card; up to seven in a fan curving round the viewer;
+   * more in two fans one above the other. x, y in metres from the middle, d the depth.
+   */
+  function shrineFormation(n) {
+    if (n === 1) return [{ x: 0, y: 0, d: 2.45, yaw: 0, roll: 0, size: 1.25 }];
+    const fan = (count, y, step, d0, size) => Array.from({ length: count }, (_, j) => {
+      const k = j - (count - 1) / 2;
+      const phi = k * step;
+      return { x: 3.2 * Math.sin(phi), y: y - 0.04 * k * k * size, d: d0 + 3.2 * (1 - Math.cos(phi)), yaw: -phi, roll: -k * 3 * size, size };
+    });
+    if (n <= 7) return fan(n, -0.04, n <= 5 ? 0.18 : 0.155, n <= 5 ? 3.0 : 3.4, 1);
+    const top = Math.ceil(n / 2);
+    const step = top <= 5 ? 0.16 : 0.125;
+    return fan(top, 0.4, step, 3.6, 0.78).concat(fan(n - top, -0.42, step, 3.6, 0.78));
+  }
+
+  function shrineCardHtml(d, big) {
+    const r = d.rarity || 'DEFAULT';
+    const label = r === 'DEFAULT' ? '' : (RARITY_LABEL[r] || r);
+    const img = d.img ? esc(d.img) : '';
+    // a few big cards get the sharper centred splash; the tile stays under it in case it fails
+    const layers = big && d.splash && !d.icon ? `url('${esc(d.splash)}'), url('${img}')` : `url('${img}')`;
+    const art = !img ? '<div class="sc-art sc-glyph"></div>'
+      : d.icon ? `<div class="sc-bg" style="background-image:${layers}"></div><div class="sc-art is-icon" style="background-image:${layers}"></div>`
+        : `<div class="sc-art" style="background-image:${layers}"></div>`;
+    return `
+      <div class="sc-face sc-back"><div class="sc-mark"><i></i></div><div class="sc-line"></div><div class="sc-sheen"></div></div>
+      <div class="sc-face sc-front">${art}<div class="sc-shade"></div>
+        <div class="sc-meta">${label ? `<b>${label}</b>` : ''}<span>${esc(d.name)}${d.count > 1 ? ` &times;${d.count.toLocaleString('en-US')}` : ''}</span><em>${esc(KIND_LABEL[d.type] || '')}</em></div>
+        <div class="sc-line"></div><div class="sc-sheen"></div></div>
+      <div class="sc-flash"></div>`;
+  }
+
+  /** The card's thickness: strips along its rounded outline (each corner in three steps). */
+  function cardEdges(el) {
+    const R = 14;
+    const pts = [];
+    const corner = (cx, cy, a0) => {
+      for (let k = 0; k <= 3; k++) {
+        const a = a0 + (k / 3) * Math.PI / 2;
+        pts.push([cx + R * Math.cos(a), cy + R * Math.sin(a)]);
+      }
+    };
+    corner(CARD_W - R, R, -Math.PI / 2);
+    corner(CARD_W - R, CARD_H - R, 0);
+    corner(R, CARD_H - R, Math.PI / 2);
+    corner(R, R, Math.PI);
+    return pts.map((p, i) => {
+      const q = pts[(i + 1) % pts.length];
+      const len = Math.hypot(q[0] - p[0], q[1] - p[1]) + 0.5;
+      const ang = Math.atan2(q[1] - p[1], q[0] - p[0]);
+      const e = makeEl('sc-edge');
+      e.style.width = `${len.toFixed(1)}px`;
+      e.style.transform = `translate(${p[0].toFixed(1)}px, ${p[1].toFixed(1)}px) rotate(${ang.toFixed(4)}rad) translateY(-50%) rotateX(90deg)`;
+      e.normal = ang - Math.PI / 2;
+      el.appendChild(e);
+      return e;
+    });
+  }
+
+  function shrine(drops, filler, host) {
+    skipRequested = false;
+    const best = bestOf(drops);
+    const top = rank(best.rarity);
+
+    return (async () => {
+      let assets;
+      let gfx;
+      const stage = makeEl('ox-stage sx-stage', `
+        <canvas class="sx-canvas"></canvas>
+        <div class="sx-sun"></div>
+        <canvas class="sx-trails"></canvas>
+        <div class="sx-world"></div>
+        <div class="sx-hint"></div>`);
+      const canvas = stage.querySelector('.sx-canvas');
+      try {
+        const gl = typeof canvas.getContext === 'function'
+          && canvas.getContext('webgl2', { alpha: false, antialias: false, premultipliedAlpha: true });
+        if (!gl) throw new Error('no WebGL2');
+        assets = await Promise.race([loadShrine(), new Promise((_, reject) => setTimeout(() => reject(new Error('shrine timeout')), 12000))]);
+        gfx = shrineGL(gl, canvas, assets);
+      } catch (err) {
+        // no files (an old build), no WebGL2, no codec: the reels still work
+        return open(drops, filler, host, 'reels');
+      }
+      const meta = assets.meta;
+      const videos = { intro: makeVideo(assets.urls.intro), loop: makeVideo(assets.urls.loop), finale: makeVideo(assets.urls.finale) };
+      videos.loop.loop = true;
+      try {
+        await Promise.all([videoReady(videos.intro, 5000), videoReady(videos.loop, 5000), videoReady(videos.finale, 5000)]);
+      } catch (err) {
+        return open(drops, filler, host, 'reels');
+      }
+
+      stage.style.setProperty('--win', 'var(--gold)');
+      // bez napisu rarity (COMMON, EPIC...) - raritu ukazuje barva zilek, paprsku a podlahy
+      host.innerHTML = '';
+      host.appendChild(stage);
+      const hint = stage.querySelector('.sx-hint');
+      const world = stage.querySelector('.sx-world');
+      const sunEl = stage.querySelector('.sx-sun');
+      const trails = stage.querySelector('.sx-trails');
+      const tctx = trails.getContext ? trails.getContext('2d') : null;
+
+      const cam = shrineCamera(meta.loop.camera, meta.loop.lens, meta.loop.sensor);
+      const atlas = meta.chest.atlas;
+      const crop = meta.chest.crop;
+      const pivot = cam.project([0, 0, meta.loop.chest_z]);        // the chest's bottom: it leans around it
+      const mPerY = pivot[1] - cam.project([0, 0, meta.loop.chest_z + 1])[1];   // one metre up, on the frame
+      const centre = cam.project([0, 0, meta.loop.chest_z + 0.5]);
+      const rate = Motion.fast ? 1.8 : 1;
+      Object.values(videos).forEach((v) => { v.playbackRate = rate; });
+
+      // the whole state of the scene
+      const S = {
+        phase: 'intro', video: videos.intro, rarity: 0, t0: performance.now(), t: 0,
+        yaw: 0, omega: 0, prevOmega: 0, lean: 0, leanV: 0, lift: 0, flash: 0,
+        burstT: 99, waveT: 99, sunRot: 0, dragging: false, moved: 0, lastX: 0, lastMove: 0,
+        lastInput: performance.now(), snapFrom: 0, snapT: 0, dark: 0, running: true, done: false,
+      };
+      // podkres svatyne (dron, vitr, vzduch kolem tocici se truhly)
+      const amb = Sfx.ambience();
+      const mouthOf = (time) => {
+        const m = meta.finale.mouth[clamp(Math.round(time * 30), 0, meta.finale.mouth.length - 1)];
+        return [m[0], m[1]];
+      };
+      const tintOf = (r) => rgbOf(r === 0 ? 'GOLD' : RARITY_RANK[r]).map((c) => c / 255);
+
+      const look = () => {
+        const speed = Math.abs(S.omega);
+        const r = S.rarity;
+        const bt = S.burstT;
+        const wt = S.waveT;
+        const finale = S.phase === 'finale' || S.phase === 'cards';
+        const out = {
+          tint: tintOf(r), time: S.t, flash: S.flash, fog: 1 - S.dark,
+          level: (0.9 + 0.35 * r) * (1 + 1.5 * S.flash + 0.08 * speed),
+          v1: finale && r >= 1 ? 1.6 * (1 + S.flash) : 0,
+          v2: finale && r >= 2 ? 1.6 * (1 + S.flash) : 0,
+          sun: finale ? mouthOf(S.video.currentTime) : centre, sunA: bt < 4 ? 1.1 * Math.exp(-bt * 2.4) * (1 + 0.3 * r) : 0, sunRot: S.sunRot,
+          // the wave needs the still camera - in the finale the rendered shock ring does its job
+          cam, floorZ: meta.loop.floor_z, waveR: wt * 7, waveA: !finale && wt < 4 ? 2.2 * Math.exp(-wt * 1.1) : 0,
+          chest: null,
+        };
+        if (S.phase === 'loop' || S.phase === 'snap') {
+          // the turn: the nearest two of the 72 frames, blended
+          const turns = ((S.yaw / (2 * Math.PI)) % 1 + 1) % 1 * atlas.count;
+          const i = Math.floor(turns) % atlas.count;
+          const j = (i + 1) % atlas.count;
+          const cell = (n) => {
+            const c = n % atlas.cols;
+            const row = Math.floor(n / atlas.cols);
+            return [c / atlas.cols, row / atlas.rows, 1 / atlas.cols, 1 / atlas.rows];
+          };
+          // the lean around the chest's foot, the lift and the bob - on the frame, in pixels of 1280 x 720
+          const up = (SPIN.bob * Math.sin(S.t * Math.PI) + S.lift + 0.06 * S.flash) * mPerY;
+          const px = (p) => [p[0] * 1280, p[1] * 720];
+          const pv = px(pivot);
+          const cs = Math.cos(S.lean);
+          const sn = Math.sin(S.lean);
+          const corner = (x, y) => {
+            const [qx, qy] = px([x, y - up]);
+            const dx = qx - pv[0];
+            const dy = qy - pv[1];
+            return [(pv[0] + dx * cs - dy * sn) / 1280, (pv[1] + dx * sn + dy * cs) / 720];
+          };
+          out.chest = {
+            quad: new Float32Array([...corner(crop[0], crop[1]), ...corner(crop[2], crop[1]), ...corner(crop[0], crop[3]), ...corner(crop[2], crop[3])]),
+            a: cell(i), b: cell(j), mix: turns - Math.floor(turns),
+            glow: 1.4 * (1 + speed * SPIN.glow + 2.5 * S.flash),
+            light: 1 + 0.25 * S.flash,
+            tiers: [r >= 1 ? 1 : 0, r >= 2 ? 1 : 0, r >= 3 ? 1 : 0],
+          };
+        }
+        return out;
+      };
+
+      // --- the loop of the scene ---
+      let last = performance.now();
+      const step = (now) => {
+        const dt = Math.min(0.05, (now - last) / 1000);
+        last = now;
+        S.t += dt;
+        if (S.phase === 'loop' && !S.dragging) {
+          S.omega *= Math.exp(-SPIN.friction * dt);
+          S.yaw += S.omega * dt;
+          if (Math.abs(S.omega) < 0.02) S.omega = 0;
+        } else if (S.phase === 'snap') {
+          S.snapT += dt;
+          const k = Math.min(1, S.snapT / Motion.t(900) * 1000);
+          const yaw = S.snapFrom + (S.snapTo - S.snapFrom) * (1 - (1 - k) ** 3);
+          S.omega = (yaw - S.yaw) / Math.max(dt, 1e-3);
+          S.yaw = yaw;
+        }
+        // the lean: a damped spring kicked by the angular deceleration
+        const alpha = (S.omega - S.prevOmega) / Math.max(dt, 1e-3);
+        S.prevOmega = S.omega;
+        const acc = -SPIN.leanK * S.lean - SPIN.leanC * S.leanV - SPIN.leanGain * alpha;
+        S.leanV += acc * dt;
+        S.lean = clamp(S.lean + S.leanV * dt, -SPIN.leanMax, SPIN.leanMax);
+        S.lift += (Math.min(0.25, Math.abs(S.omega) * SPIN.lift) - S.lift) * Math.min(1, dt * 4);
+        if (amb) amb.set(Math.abs(S.omega));
+        S.flash *= Math.exp(-dt * 4);
+        S.burstT += dt;
+        S.waveT += dt;
+        S.sunRot += dt * 0.25;
+        // the shrine sinks into the dark (as in render.py) - the drawn fog with it
+        if (S.phase === 'finale') S.dark = smooth((S.video.currentTime - 3.2) / 3.0);
+        // sama se nabiji a otevira jen v rychlem rezimu - jinak ceka na hrace, i dlouho
+        if (S.phase === 'loop' && Motion.fast && now - S.lastInput > 250) autoStep(now);
+      };
+
+      const frame = (now) => {
+        if (!S.running || stage.isConnected === false) return;
+        step(now);
+        gfx.draw(S.video, look());
+        requestAnimationFrame(frame);
+      };
+
+      // --- charging up and opening ---
+      const pulse = () => {
+        S.flash = 1;
+        S.leanV += 2.2;
+        S.burstT = 0;
+        S.waveT = 0;
+      };
+      const setHint = (text) => { hint.textContent = text; hint.classList.toggle('is-on', !!text); };
+      const upgrade = () => {
+        if (S.phase !== 'loop') return;
+        if (S.rarity < top) {
+          S.rarity += 1;
+          pulse();
+          const last = S.rarity === top;
+          stage.style.setProperty('--glow', rarityVar(RARITY_RANK[S.rarity]));
+          Sfx.climb(S.rarity, last);
+          if (rank(RARITY_RANK[S.rarity]) >= 3) hit(stage, RARITY_RANK[S.rarity]);
+          setHint(last ? 'Click to open' : 'Click to charge');
+        } else {
+          startOpen();
+        }
+      };
+      let lastAuto = 0;
+      const autoStep = (now) => {
+        if (now - lastAuto < Motion.t(Motion.fast ? 260 : 700)) return;
+        lastAuto = now;
+        upgrade();
+      };
+      let opened;
+      const openedP = new Promise((resolve) => { opened = resolve; });
+      const startOpen = () => {
+        if (S.phase !== 'loop') return;
+        setHint('');
+        S.phase = 'snap';
+        S.snapT = 0;
+        S.snapFrom = S.yaw;
+        S.snapTo = Math.round(S.yaw / (2 * Math.PI)) * 2 * Math.PI;
+        S.omega = 0;
+        const go = () => {
+          if (S.phase !== 'snap') return;
+          if (S.snapT < Motion.t(900) / 1000) return setTimeout(go, 30);
+          videos.finale.currentTime = 0;
+          videos.finale.play().catch(() => {});
+          // the finale starts from where the loop is: hand over once its first frame is there
+          waitUntil(() => videos.finale.currentTime > 0.01, 1500).then(() => {
+            S.video = videos.finale;
+            S.phase = 'finale';
+            S.flash = Math.max(S.flash, 0.5);
+            videos.loop.pause();
+            opened();
+          });
+        };
+        go();
+      };
+
+      // --- the mouse: drag to spin, click to charge ---
+      const onDown = (e) => {
+        if (S.phase !== 'loop') return;
+        S.dragging = true;
+        S.moved = 0;
+        S.omega = 0;
+        S.lastX = e.clientX;
+        S.lastMove = performance.now();
+        S.lastInput = S.lastMove;
+        if (canvas.setPointerCapture) try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* fine */ }
+      };
+      const onMove = (e) => {
+        if (!S.dragging || S.phase !== 'loop') return;
+        const now = performance.now();
+        const dx = e.clientX - S.lastX;
+        const dt = Math.max(1, now - S.lastMove) / 1000;
+        S.lastX = e.clientX;
+        S.lastMove = now;
+        S.lastInput = now;
+        S.moved += Math.abs(dx);
+        S.yaw += dx * SPIN.drag;
+        S.omega = S.omega * 0.6 + (dx * SPIN.drag / dt) * 0.4;
+      };
+      const onUp = () => {
+        if (!S.dragging) return;
+        S.dragging = false;
+        S.lastInput = performance.now();
+        if (S.moved < 4) upgrade();
+      };
+      canvas.addEventListener('pointerdown', onDown);
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      keyHandler = (e) => {
+        if (!(e.key === ' ' || e.code === 'Space' || e.key === 'Enter')) return false;
+        // the whole scene keeps the key: whoever mashes space to charge must not skip the finale by it
+        if (S.phase === 'loop') {
+          S.lastInput = performance.now();
+          upgrade();
+        }
+        return true;
+      };
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        keyHandler = null;
+      };
+
+      try {
+        // --- 1) the intro (skipped when the shrine played a moment ago - Open all) ---
+        requestAnimationFrame(frame);
+        if (performance.now() < shrineWarmUntil || skipRequested) {
+          S.t = 3;
+        } else {
+          Sfx.flyIn(2.6 / rate);
+          await videos.intro.play().catch(() => {});
+          await waitUntil(() => videos.intro.ended || videos.intro.currentTime >= videos.intro.duration - 0.04, 9000);
+        }
+        // --- 2) the chest is the player's ---
+        await videos.loop.play().catch(() => {});
+        S.video = videos.loop;
+        S.phase = 'loop';
+        S.lastInput = performance.now();
+        videos.intro.pause();
+        stage.classList.add('phase-charge');
+        setHint(top === 0 ? 'Click to open' : 'Drag to spin · click to charge');
+        stage.style.setProperty('--glow', 'var(--gold)');
+        await waitUntil(() => S.phase !== 'loop' && S.phase !== 'snap', 600000);
+        if (S.phase === 'snap' && !skipRequested) await openedP;
+        if (skipRequested) {
+          // Skip: the full rarity, the lid already open, the cards on their way
+          S.rarity = top;
+          S.phase = 'finale';
+          videos.finale.currentTime = meta.finale.launch;
+          videos.finale.play().catch(() => {});
+          S.video = videos.finale;
+          videos.loop.pause();
+          setHint('');
+        }
+
+        // --- 3) the finale: the lid, then the cards rise with the camera ---
+        stage.classList.remove('phase-charge');
+        stage.classList.add('phase-climax');
+        Sfx.rrVortex(meta.finale.lid / rate);
+        const fv = videos.finale;
+        await waitUntil(() => fv.currentTime >= meta.finale.lid - 0.02 || fv.ended, 6000);
+        if (!skipRequested) {
+          pulse();
+          S.flash = 1.4;
+          Sfx.burst(best.rarity || 'DEFAULT');
+          Sfx.thud();
+          if (amb) amb.stop(3);
+          hit(stage, best.rarity);
+        }
+        await waitUntil(() => fv.currentTime >= meta.finale.launch - 0.02 || fv.ended, 3000);
+        stage.classList.add('phase-cards');
+        await shrineCards(drops, best, stage, world, sunEl, trails, tctx, meta, fv);
+      } finally {
+        cleanup();
+        if (amb) amb.stop(1.5);
+        shrineWarmUntil = performance.now() + 25000;
+        // the dark lasts a little under the cards, then the drawing stops
+        waitUntil(() => videos.finale.ended || videos.finale.paused, 9000).then(() => {
+          S.running = false;
+          Object.values(videos).forEach((v) => v.pause());
+        });
+      }
+    })();
+  }
+
+  /** The cards fly out of the chest, fan out round the viewer and turn one by one, rarest last. */
+  function shrineCards(all, best, stage, world, sunEl, trails, tctx, meta, fv) {
+    let drops = all.length > 16 ? mergeDrops(all) : all.slice();
+    drops.sort((a, b) => rank(b.rarity) - rank(a.rarity));
+    drops = drops.slice(0, 16);
+    const n = drops.length;
+    const heroDrop = drops[0];
+    // the rarest takes the middle (of the top row)
+    const slots = shrineFormation(n);
+    const mid = n <= 7 ? Math.floor(n / 2) : Math.floor(Math.ceil(n / 2) / 2);
+    const order = [mid, ...slots.map((_, i) => i).filter((i) => i !== mid)];
+
+    // the scale: the prototype is drawn for a 900 px high window
+    const H = stage.clientHeight || 600;
+    const W = stage.clientWidth || 1066;
+    const k = Math.min(H / 900, W / 1500);
+    world.style.transform = `scale3d(${k.toFixed(3)}, ${k.toFixed(3)}, ${k.toFixed(3)})`;
+    stage.style.setProperty('--persp', `${Math.round(1400 * k)}px`);
+
+    const cards = drops.map((d, i) => {
+      const el = makeEl(`sx-card rare-${d.rarity || 'DEFAULT'}`, shrineCardHtml(d, n <= 7));
+      el.style.setProperty('--rc', rarityVar(d.rarity));
+      el.style.opacity = '0';
+      world.appendChild(el);
+      return { el, d, i, slot: slots[order[i]], edges: cardEdges(el), spin: 0, spinV: 0, prev: null, hero: i === 0 && n > 1 };
+    });
+    const hero = cards[0];
+    sunEl.style.setProperty('--sun', rarityVar(heroDrop.rarity));
+
+    // the order of the turns: commons first, the rarest last (a breath before it)
+    const RISE = 1.6;
+    const STAG = Math.min(0.09, 1 / n);
+    const fastK = Motion.t(1000) / 1000;
+    let tt = RISE + STAG * n + 0.35 + 0.4;
+    const reveal = cards.slice().sort((a, b) => rank(a.d.rarity) - rank(b.d.rarity) || (a.hero - b.hero));
+    for (const c of reveal) {
+      if (c.hero) tt += 0.9;
+      c.tRev = tt;
+      tt += n > 8 ? 0.28 : 0.5;
+    }
+    const tBest = hero.tRev;
+    const tEnd = tt + 1.4;
+
+    // where the chest's mouth is when the cards leave, in the world's pixels
+    const mouthAt = () => {
+      const f = Math.min(meta.finale.mouth.length - 1, Math.max(0, Math.round(fv.currentTime * 30)));
+      const m = meta.finale.mouth[f];
+      return [(m[0] - 0.5) * W / k, (m[1] - 0.46) * H / k];
+    };
+    const from = mouthAt();
+    const Z0 = -620;
+    const P = 1400;
+    const fromX = from[0] * (P - Z0) / P;
+    const fromY = from[1] * (P - Z0) / P;
+
+    // drag a card to spin it
+    let drag = null;
+    const onDown = (e) => {
+      const el = e.target.closest && e.target.closest('.sx-card');
+      const c = el && cards.find((x) => x.el === el);
+      if (!c) return;
+      drag = { c, x: e.clientX, t: performance.now(), x0: e.clientX, y0: e.clientY, at: performance.now() };
+      c.dragging = true;
+      c.spinV = 0;
+    };
+    const onMove = (e) => {
+      if (!drag) return;
+      const now = performance.now();
+      const dx = e.clientX - drag.x;
+      const dt = Math.max(1, now - drag.t);
+      drag.c.spin += dx * 0.6;
+      drag.c.spinV = drag.c.spinV * 0.5 + (dx * 0.6 / dt * 1000) * 0.5;
+      drag.x = e.clientX;
+      drag.t = now;
+    };
+    // kliknuti (bez tazeni) na odhalenou kartu skinu = detail (cely splash, video); otevre ho app.js
+    const onUp = (e) => {
+      if (!drag) return;
+      const c = drag.c;
+      const click = e && Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < 6 && performance.now() - drag.at < 400;
+      c.dragging = false;
+      drag = null;
+      if (click && c.el.classList.contains('is-open') && typeof document.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        document.dispatchEvent(new CustomEvent('reel:drop', { detail: c.d }));
+      }
+    };
+    world.addEventListener('pointerdown', onDown);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+
+    if (tctx) {
+      trails.width = Math.round(W);
+      trails.height = Math.round(H);
+    }
+    const sr = stage.getBoundingClientRect ? stage.getBoundingClientRect() : { left: 0, top: 0 };
+    const played = new Set();
+    let t0 = performance.now();
+    let done;
+    const finished = new Promise((resolve) => { done = resolve; });
+    let resolved = false;
+    Sfx.whoosh();
+
+    const frame = (now) => {
+      if (stage.isConnected === false) { onUp(); return done(); }
+      if (skipRequested && (now - t0) / 1000 / fastK < tEnd) t0 = now - tEnd * 1000 * fastK;
+      const t = (now - t0) / 1000 / fastK;
+      if (tctx) {
+        tctx.globalCompositeOperation = 'destination-out';
+        tctx.fillStyle = 'rgba(0,0,0,.18)';
+        tctx.fillRect(0, 0, trails.width, trails.height);
+        tctx.globalCompositeOperation = 'lighter';
+      }
+      for (const c of cards) {
+        const s = c.slot;
+        const u = (t - c.i * STAG) / RISE;
+        if (u <= 0) { c.el.style.opacity = '0'; continue; }
+        c.el.style.opacity = '1';
+        const e = backOut(Math.min(1, u));
+        const heroK = c.hero ? smooth((t - (tBest - 0.8)) / 0.6) : 0;
+        const sRev = t - c.tRev;
+        const lift = sRev > 0 && sRev < 0.5 ? Math.sin(Math.PI * sRev / 0.5) * 0.3 : 0;
+        const tx = s.x * CARD_PX;
+        const ty = -s.y * CARD_PX;
+        const tz = -(s.d - 3.0 - lift - 0.35 * heroK) * CARD_PX;
+        const x = bez(fromX, fromX + (tx - fromX) * 0.3, tx, tx, e);
+        const y = bez(fromY, fromY - 320, ty - 160, ty, e);
+        const z = bez(Z0, Z0 + 200, tz - 300, tz, e);
+        const kk = smooth((u - 0.5) / 0.5);
+        const tip = (1 - kk) * 78 + (1 - e) * 360;
+        const flip = sRev > 0 ? 180 * smooth(sRev / 0.5) : 0;
+        if (sRev > 0 && !played.has(c)) {
+          played.add(c);
+          const r = rank(c.d.rarity);
+          Sfx.flip(r);
+          if (r >= 1) Sfx.unveil(r);
+          if (c.hero || n === 1) {
+            Sfx.land(c.d.rarity || 'DEFAULT', 1);
+            hit(stage, c.d.rarity);
+          }
+        }
+        if (!c.dragging) {
+          c.spinV *= Math.exp(-2.2 / 60);
+          c.spin += c.spinV / 60;
+          if (Math.abs(c.spinV) < 4) c.spin += (Math.round(c.spin / 360) * 360 - c.spin) * 0.06;
+        }
+        const yawDeg = s.yaw * 57.3 + flip + c.spin;
+        const sc = (0.3 + 0.7 * Math.min(1, u * 1.6)) * s.size * (1 + 0.12 * heroK)
+          * (1 + 0.06 * Math.sin(Math.PI * clamp(sRev / 0.5, 0, 1)));
+        c.el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, ${z.toFixed(1)}px) rotateX(${tip.toFixed(2)}deg) rotateY(${yawDeg.toFixed(2)}deg) rotateZ(${s.roll.toFixed(2)}deg) scale(${sc.toFixed(4)})`;
+        // the light follows the turn: the sheen and the edges
+        const ang = ((yawDeg % 360) + 360) % 360;
+        c.el.style.setProperty('--sheen', (120 - (ang % 180) / 180 * 140).toFixed(1));
+        for (const ed of c.edges) {
+          const lit = 0.55 + 0.45 * Math.cos(ed.normal + 0.6) * Math.sin(ang * Math.PI / 180) + 0.2 * Math.cos(ed.normal + 1.2);
+          ed.style.filter = `brightness(${Math.max(0.35, lit).toFixed(2)})`;
+        }
+        // the rim catches fire before the turn and stays lit after
+        let rim = 0.2;
+        if (sRev > -0.35) {
+          c.el.classList.add('is-lit');
+          rim = sRev < 0 ? 0.35 + 0.65 * smooth((sRev + 0.35) / 0.35) : 0.75 + 0.25 * Math.exp(-sRev * 3);
+        }
+        // odhalena karta skinu jde rozkliknout
+        if (sRev > 0.5 && /SKIN/.test(c.d.type || '') && !c.el.classList.contains('is-open')) c.el.classList.add('is-open');
+        c.el.style.setProperty('--rim-on', rim.toFixed(2));
+        c.el.style.setProperty('--dim', (n > 1 && !c.hero && t > tBest - 0.8 && t < tBest + 0.9) ? '0.45' : '1');
+        // the burst behind a card as it shows itself (the rarest one's is the biggest, but not blinding)
+        const fsT = sRev - 0.2;
+        const big = c.hero || n === 1 ? 1.1 : (rank(c.d.rarity) === 0 ? 0.55 : 0.9);
+        if (fsT > 0 && fsT < 1.6) {
+          c.el.style.setProperty('--fs', ((0.35 + 0.8 * (1 - Math.exp(-fsT * 6))) * big).toFixed(3));
+          c.el.style.setProperty('--fo', Math.exp(-fsT * 2.6).toFixed(3));
+          c.el.style.setProperty('--fr', `${(fsT * 25).toFixed(1)}deg`);
+        } else {
+          c.el.style.setProperty('--fo', '0');
+        }
+        // the comet tail, where the card really is on screen
+        if (tctx && u < 1.02 && c.el.getBoundingClientRect) {
+          const r = c.el.getBoundingClientRect();
+          const cx = r.left + r.width / 2 - sr.left;
+          const cy = r.top + r.height / 2 - sr.top;
+          if (c.prev && Math.hypot(cx - c.prev[0], cy - c.prev[1]) > 2) {
+            const g = tctx.createLinearGradient(c.prev[0], c.prev[1], cx, cy);
+            g.addColorStop(0, 'rgba(200,220,255,0)');
+            g.addColorStop(1, 'rgba(230,240,255,.85)');
+            tctx.strokeStyle = g;
+            tctx.lineWidth = Math.max(2, r.width * 0.12);
+            tctx.lineCap = 'round';
+            tctx.shadowColor = 'rgba(160,200,255,.8)';
+            tctx.shadowBlur = 18;
+            tctx.beginPath();
+            tctx.moveTo(c.prev[0], c.prev[1]);
+            tctx.lineTo(cx, cy);
+            tctx.stroke();
+          }
+          c.prev = [cx, cy];
+        }
+      }
+      const sb = smooth((t - tBest - 0.2) / 1.2);
+      sunEl.style.opacity = (0.5 * sb).toFixed(3);
+      sunEl.style.transform = `rotate(${(t * 3).toFixed(2)}deg)`;
+      if (!resolved && t >= tEnd) { resolved = true; done(); }
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+    return finished.then(() => {
+      // the cards stay to be spun; the listeners go with the scene
+      const off = () => {
+        if (stage.isConnected !== false) return setTimeout(off, 1000);
+        world.removeEventListener('pointerdown', onDown);
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+      };
+      off();
+    });
+  }
+
+  /** Space charges the shrine's chest instead of skipping (app.js asks first). */
+  let keyHandler = null;
+  function keyDown(e) { return keyHandler ? keyHandler(e) : false; }
+
   function skip() { skipRequested = true; }
 
   /** The banner with the main prize. */
@@ -929,5 +3026,237 @@ globalThis.Reel = (function () {
     </div>`;
   }
 
-  return { play, playMulti, cascade, unlock, reroll, skip, bannerHtml, rarityFaceHtml, GEM, rank, Sfx, Motion, MAX_ROWS, fullArtUrl };
+  // ======================================================================
+  //  BACKDROP - the Forge behind the connection screen and the whole app
+  // ======================================================================
+
+  /*
+   * Kovarna (scripts/forge/forge.py): nad podstavcem se vznasi hextechovy krystal
+   * a kolem nej tri prstence astrolabu. Tri videa (nahore zaklad, dole magie
+   * v kanalech R runy / G krystal / B jiskry a razova vlna), sklada je stejny
+   * shader jako svatyne (`shrineGL`, level / v1 / v2 = tri kanaly):
+   *   seek  - hledani klienta, prstence se toci kazdy po sve ose (smycka 2 s)
+   *   lock  - pripojeni: prstence zapadnou do jednoho znaku, krystal vzplane,
+   *           vlna po podlaze; zacina presne jako seek, konci presne jako idle
+   *   idle  - za appkou: znak se pomalu otaci (smycka 4 s)
+   * Lock se pousti az na prechodu smycky seek (ta je kratka), at navazuje bez skoku.
+   * Bez WebGL2 nebo souboru se nic nedeje - zustane CSS obrazovka.
+   * Stoji behem odhaleni (to ma vlastni scenu), ve skryte zalozce a kdyz je
+   * vypnuta v Nastaveni; v rychlem rezimu je za appkou jen staticky snimek.
+   */
+  const FORGE_DIR = 'forge/';
+  let forgeAssets = null;
+
+  function loadForge() {
+    if (forgeAssets) return forgeAssets;
+    const get = async (f) => {
+      const res = await fetch(FORGE_DIR + f);
+      if (!res.ok) throw new Error(`${f}: ${res.status}`);
+      return res;
+    };
+    forgeAssets = (async () => {
+      const meta = await (await get('forge.json')).json();
+      const urls = {};
+      await Promise.all(['seek', 'lock', 'idle'].map(async (s) => {
+        urls[s] = URL.createObjectURL(await (await get(`${s}.webm`)).blob());
+      }));
+      return { meta, urls };
+    })();
+    forgeAssets.catch(() => { forgeAssets = null; });
+    return forgeAssets;
+  }
+
+  const Backdrop = (() => {
+    const TEAL = [0.04, 0.78, 0.73];
+    const RED = [0.84, 0.3, 0.3];
+    // jak scena vypada v ktere fazi: barva, runy / krystal / jiskry, dychani, rychlost videa
+    const LOOKS = {
+      searching: { tint: TEAL, runes: 0.85, core: 0.85, sparks: 0.8, pulse: 0.18, rate: 1 },
+      waiting:   { tint: TEAL, runes: 0.45, core: 0.55, sparks: 0.4, pulse: 0.1, rate: 0.45 },
+      stopped:   { tint: RED, runes: 0.3, core: 0.3, sparks: 0.15, pulse: 0, rate: 0 },
+      connected: { tint: null, runes: 1.05, core: 1.05, sparks: 1.1, pulse: 0, rate: 1 },
+      app:       { tint: null, runes: 0.75, core: 0.75, sparks: 0.7, pulse: 0.08, rate: 1 },
+    };
+    const B = {
+      wrap: null, gfx: null, meta: null, cam: null, v: null, video: null,
+      phase: 'searching', running: false, t: 0, last: 0,
+      runes: 0.3, core: 0.3, sparks: 0.3, tint: TEAL.slice(), flash: 0,
+      locking: false, flared: false, onFlare: null, lastSeek: 0, drawnStill: false,
+    };
+    const enabled = () => {
+      try { return localStorage.getItem('lootforge.backdrop') !== '0'; } catch (_) { return true; }
+    };
+    const gold = () => rgbOf('GOLD').map((c) => c / 255);
+    const lerp = (a, b, k) => a + (b - a) * k;
+
+    function show(video, from) {
+      if (B.video === video) return;
+      const prev = B.video;
+      B.video = video;
+      if (from != null) { try { video.currentTime = from; } catch (_) { /* jeste nenacteno */ } }
+      video.play().catch(() => {});
+      if (prev && prev !== video) prev.pause();
+    }
+
+    function flare() {
+      if (B.flared) return;
+      B.flared = true;
+      B.flash = 1;
+      if (B.onFlare) { B.onFlare(); B.onFlare = null; }
+    }
+
+    function frame(now) {
+      if (!B.running) return;
+      requestAnimationFrame(frame);
+      const hidden = (typeof document.hidden === 'boolean' && document.hidden)
+        || document.body.classList.contains('reveal-open');
+      if (hidden) {
+        if (B.video && !B.video.paused) B.video.pause();
+        B.last = now;
+        return;
+      }
+      // za appkou staci 30 snimku (video jich vic nema), uvodni obrazovka jede plne
+      const app = B.phase === 'app';
+      if (app && now - B.last < 31) return;
+      const still = app && Motion.fast;
+      if (still && B.drawnStill) return;
+      const dt = Math.min(0.1, (now - B.last) / 1000);
+      B.last = now;
+
+      const L = LOOKS[B.phase] || LOOKS.app;
+      const v = B.v;
+      // lock az na prechodu smycky seek: jeho prvni snimek je prvni snimek seek
+      if (B.locking && B.video === v.seek) {
+        const ct = v.seek.currentTime;
+        if (ct < B.lastSeek || v.seek.ended) show(v.lock, 0);
+        B.lastSeek = ct;
+      }
+      if (B.video === v.lock && v.lock.currentTime >= B.meta.lock.flare) flare();
+      if (B.video === v.lock && (v.lock.ended || v.lock.currentTime >= v.lock.duration - 0.02)) show(v.idle, 0);
+
+      const rate = L.rate * (Motion.fast ? 1.8 : 1);
+      if (still || rate === 0) { if (!B.video.paused) B.video.pause(); }
+      else {
+        if (B.video === v.seek && v.seek.playbackRate !== rate) v.seek.playbackRate = rate;
+        if (B.video.paused) B.video.play().catch(() => {});
+      }
+
+      // barva: tyrkys az do vzplanuti krystalu, pak zlata
+      const k = Math.min(1, dt * 2.5);
+      const tint = L.tint || (B.phase === 'connected' && !B.flared ? TEAL : gold());
+      B.tint = B.tint.map((c, j) => lerp(c, tint[j], B.flash > 0.5 ? 1 : k));
+      B.runes = lerp(B.runes, L.runes, k);
+      B.core = lerp(B.core, L.core, k);
+      B.sparks = lerp(B.sparks, L.sparks, k);
+      B.flash *= Math.exp(-dt * 2.4);
+      B.t += dt;
+      const breath = 1 + L.pulse * Math.sin(B.t * 2.1);
+      const f = 1 + 0.6 * B.flash;
+      B.gfx.dpr = app ? 0.75 : 1.5;
+      B.gfx.draw(B.video, {
+        tint: B.tint, time: B.t, flash: B.flash * 0.3, fog: 1,
+        level: B.runes * breath * f, v1: B.core * breath * f, v2: B.sparks * f,
+        sun: B.meta.idle.core, sunA: B.flash > 0.04 ? 0.4 * B.flash : 0, sunRot: B.t * 0.3,
+        cam: B.cam, floorZ: 0, waveR: 0, waveA: 0, chest: null,
+      });
+      B.drawnStill = still;
+    }
+
+    return {
+      /** Starts the scene in `wrap` (the fixed layer behind the page). Quietly nothing without WebGL2. */
+      async start(wrap) {
+        if (B.wrap || !wrap || !enabled()) return false;
+        const canvas = wrap.querySelector('canvas');
+        const gl = canvas && typeof canvas.getContext === 'function'
+          && canvas.getContext('webgl2', { alpha: false, antialias: false, premultipliedAlpha: true });
+        if (!gl) return false;
+        B.wrap = wrap;
+        try {
+          const assets = await Promise.race([loadForge(), new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 15000))]);
+          B.meta = assets.meta;
+          B.gfx = shrineGL(gl, canvas, {});
+          B.v = { seek: makeVideo(assets.urls.seek), lock: makeVideo(assets.urls.lock), idle: makeVideo(assets.urls.idle) };
+          B.v.seek.loop = true;
+          B.v.idle.loop = true;
+          // ceka se jen na video, ktere jde prvni - ostatni se dotahnou, nez budou potreba
+          const first = B.phase === 'app' || B.phase === 'connected' ? B.v.idle : B.v.seek;
+          await videoReady(first, 10000);
+        } catch (err) {
+          if (typeof console !== 'undefined') console.warn('LootForge backdrop:', err && err.message);
+          B.wrap = null;
+          return false;
+        }
+        const m = B.meta.idle;
+        B.cam = shrineCamera(m.camera, m.lens, m.sensor);
+        // pripojeno uz behem nacitani (nebo rychly rezim): rovnou znak
+        show(B.phase === 'app' || B.phase === 'connected' ? B.v.idle : B.v.seek, 0);
+        if (B.phase === 'connected') flare();
+        B.running = true;
+        B.last = performance.now();
+        requestAnimationFrame(frame);
+        document.body.classList.add('has-backdrop');
+        wrap.classList.add('is-on');
+        wrap.classList.toggle('is-app', B.phase === 'app');
+        return true;
+      },
+
+      /** The phase of the connection screen ('searching' / 'waiting' / 'stopped' / 'connected'), then 'app'. */
+      phase(p) {
+        if (!LOOKS[p] || B.phase === p) return;
+        const was = B.phase;
+        B.phase = p;
+        B.drawnStill = false;
+        if (B.wrap) B.wrap.classList.toggle('is-app', p === 'app');
+        if (!B.running) return;
+        if (p === 'searching' || p === 'waiting' || p === 'stopped') {
+          // klient odpadl: zpatky k hledani
+          B.locking = false;
+          B.flared = false;
+          if (B.video !== B.v.seek) show(B.v.seek, 0);
+        } else if (p === 'app' && was !== 'connected' && B.video === B.v.seek) {
+          show(B.v.idle, 0);
+        }
+      },
+
+      /**
+       * The client is here: the rings lock into the emblem. Resolves when the crystal flares
+       * (the connection screen shows "Connected" with it) - at once without the scene.
+       */
+      settled() {
+        if (!B.running) return Promise.resolve();
+        if (B.flared || B.video !== B.v.seek || Motion.fast) {
+          if (B.video === B.v.seek) show(B.v.idle, 0);
+          flare();
+          return Promise.resolve();
+        }
+        B.locking = true;
+        B.lastSeek = B.v.seek.currentTime;
+        return new Promise((resolve) => { B.onFlare = resolve; });
+      },
+
+      /** Settings switched it on or off. */
+      refresh() {
+        if (enabled()) {
+          if (!B.wrap) return this.start(document.getElementById('backdrop'));
+          B.running = true;
+          B.drawnStill = false;
+          B.last = performance.now();
+          requestAnimationFrame(frame);
+          B.wrap.classList.add('is-on');
+          document.body.classList.add('has-backdrop');
+        } else if (B.wrap) {
+          B.running = false;
+          if (B.video) B.video.pause();
+          B.wrap.classList.remove('is-on');
+          document.body.classList.remove('has-backdrop');
+        }
+        return Promise.resolve(enabled());
+      },
+
+      get enabled() { return enabled(); },
+      set enabled(v) { try { localStorage.setItem('lootforge.backdrop', v ? '1' : '0'); } catch (_) {} },
+    };
+  })();
+  const api = { play, playMulti, cascade, unlock, reroll, open, shrine, vault, warp, pack, STYLES, Style, skip, key: keyDown, bannerHtml, rarityFaceHtml, GEM, rank, Sfx, Motion, Backdrop, MAX_ROWS, fullArtUrl };
+  return api;
 })();

@@ -3,6 +3,11 @@
    The rarity colour comes in --win, also from JS. */
 
 .reel-host { width: 100%; margin: 0 auto 20px; }
+/* the whole scene leans towards the mouse (--tilt-x/-y from reel.js) */
+.reel-host.is-3d {
+  transform: perspective(1800px) rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
+  transition: transform .5s cubic-bezier(.2,.7,.3,1);
+}
 
 /* full-screen mode - the reveal stops being a narrow column */
 .reveal.is-cinematic .reveal-inner {
@@ -19,6 +24,32 @@
   opacity: 0; animation: glow-in 1.2s .4s ease-out forwards;
 }
 @keyframes glow-in { to { opacity: .16; } }
+
+/* the floor: a grid plane tipped into the depth under every scene */
+.cine-floor {
+  position: absolute; left: -45%; right: -45%; bottom: -6%; height: 64%; z-index: 0; pointer-events: none;
+  transform-origin: 50% 100%;
+  transform: perspective(520px) rotateX(76deg);
+  background:
+    repeating-linear-gradient(90deg, color-mix(in srgb, var(--win) 60%, transparent) 0 1px, transparent 1px 72px),
+    repeating-linear-gradient(0deg,  color-mix(in srgb, var(--win) 60%, transparent) 0 1px, transparent 1px 72px);
+  -webkit-mask-image: linear-gradient(0deg, #000 0%, rgba(0,0,0,.6) 35%, transparent 90%);
+          mask-image: linear-gradient(0deg, #000 0%, rgba(0,0,0,.6) 35%, transparent 90%);
+  opacity: 0; animation: floor-in 1s .15s ease-out forwards;
+}
+@keyframes floor-in { to { opacity: .3; } }
+/* while the reels run the floor rushes along with them */
+.is-moving .cine-floor { animation: floor-in 1s .15s ease-out forwards, floor-run .38s linear infinite; }
+@keyframes floor-run {
+  from { background-position: 0 0, 0 0; }
+  to   { background-position: -72px 0, 0 0; }
+}
+/* in the reroll vortex it is pulled towards the core */
+.phase-vortex .cine-floor { animation: floor-in 1s .15s ease-out forwards, floor-pull .5s linear infinite; }
+@keyframes floor-pull {
+  from { background-position: 0 0, 0 0; }
+  to   { background-position: 0 0, 0 72px; }
+}
 
 /* ====================================================================== */
 /*  THE ROULETTE                                                          */
@@ -70,17 +101,27 @@
 .reel-window.is-done .reel-tile { transition: opacity .45s ease, filter .45s ease; }
 .reel-window.is-done .reel-tile:not(.landed) { opacity: .28; filter: grayscale(.7); }
 
+/* The drum. Every tile sits on a cylinder (reel.js: layoutDrum) - the strip
+   only gives the perspective. It is deliberately not preserve-3d: the blur
+   filter would flatten it anyway, and the tiles need no shared 3D space. */
 .reel-strip {
-  position: absolute; left: 0;
-  top: calc((var(--rh, 132px) - var(--th, 100px)) / 2);
-  display: flex; gap: 12px;
-  will-change: transform, filter;
+  position: absolute; inset: 0;
+  perspective: var(--persp, 2000px); perspective-origin: 50% 50%;
+  will-change: filter;
 }
 
 .reel-tile {
-  position: relative;
-  flex: 0 0 var(--tw, 168px); width: var(--tw, 168px); height: var(--th, 100px);
+  position: absolute; left: 50%; top: 50%;
+  width: var(--tw, 168px); height: var(--th, 100px);
+  margin: calc(var(--th, 100px) / -2) 0 0 calc(var(--tw, 168px) / -2);
   background: #0a1119; border: 1px solid var(--line); border-radius: 3px; overflow: hidden;
+  backface-visibility: hidden; will-change: transform;
+}
+/* the drum turns away from the light: the further round, the darker (--sh from JS) */
+.reel-tile::after {
+  content: ''; position: absolute; inset: 0; z-index: 4; pointer-events: none;
+  background: linear-gradient(90deg, rgba(3,6,10,.35), rgba(3,6,10,.95));
+  opacity: calc(var(--sh, 0) * 1.25);
 }
 .reel-tile img { width: 100%; height: 100%; object-fit: cover; display: block; opacity: .8; }
 .reel-tile-name {
@@ -107,17 +148,29 @@
 .reel-tile.rare-TRANSCENDENT  { box-shadow: inset 0 -34px 44px -34px var(--r-transcendent); }
 .reel-tile.rare-EXALTED  { box-shadow: inset 0 -34px 44px -34px var(--r-exalted); }
 
+/* The landing pops the winner towards the viewer. It animates the separate
+   scale/translate properties - transform holds the tile's place on the drum
+   and animating it would throw the tile off its spot. */
 .reel-tile.landed {
-  animation: tile-land .55s cubic-bezier(.2,.9,.3,1.5) forwards;
+  animation: tile-land .6s cubic-bezier(.2,.9,.3,1.5) forwards;
   z-index: 3; opacity: 1 !important; filter: none !important;
   box-shadow: 0 0 40px var(--win), 0 0 0 1px var(--win) inset;
 }
+.reel-tile.landed::after { opacity: 0; }
 .reel-tile.landed img { opacity: 1; }
 @keyframes tile-land {
-  0%   { transform: scale(1); }
-  45%  { transform: scale(1.16); }
-  75%  { transform: scale(1.03); }
-  100% { transform: scale(1.08); }
+  0%   { scale: 1;    translate: 0 0 0; }
+  45%  { scale: 1.16; translate: 0 0 70px; }
+  75%  { scale: 1.03; translate: 0 0 30px; }
+  100% { scale: 1.08; translate: 0 0 46px; }
+}
+
+/* the glass over the drum: a highlight along the top and the curve's shadow at the sides */
+.reel-gloss {
+  position: absolute; inset: 0; z-index: 4; pointer-events: none;
+  background:
+    linear-gradient(180deg, rgba(255,255,255,.07) 0%, transparent 22%, transparent 78%, rgba(0,0,0,.35) 100%),
+    radial-gradient(ellipse 55% 140% at 50% 50%, transparent 55%, rgba(0,0,0,.55) 100%);
 }
 
 .reel-marker {
@@ -245,14 +298,28 @@
   max-height: 66vh; overflow-y: auto; overflow-x: hidden; padding: 4px;
 }
 
-.flip { perspective: 1000px; aspect-ratio: 16/9; }
+.flip {
+  perspective: 900px; aspect-ratio: 16/9;
+  /* dealt out of the depth; --deal is the order, set by reel.js */
+  animation: card-deal .6s cubic-bezier(.2,.8,.3,1.1) var(--deal, 0ms) both;
+}
+@keyframes card-deal {
+  0%   { opacity: 0; transform: perspective(900px) translate3d(0, -40px, -700px) rotateX(58deg); }
+  100% { opacity: 1; transform: none; }
+}
 .flip-in {
   position: relative; width: 100%; height: 100%;
   transform-style: preserve-3d;
   transform: rotateY(180deg) scale(.86);
-  transition: transform .6s cubic-bezier(.2,.85,.3,1.25), box-shadow .4s ease;
+  transition: box-shadow .4s ease;
 }
-.flip.is-open .flip-in { transform: rotateY(0deg) scale(1); }
+/* the card does not just turn - it lifts towards the viewer on the way round */
+.flip.is-open .flip-in { animation: flip-arc .62s cubic-bezier(.3,.7,.3,1.15) both; }
+@keyframes flip-arc {
+  0%   { transform: rotateY(180deg) translateZ(0) scale(.86); }
+  50%  { transform: rotateY(90deg) translateZ(90px) scale(1); }
+  100% { transform: rotateY(0deg) translateZ(0) scale(1); }
+}
 .flip-back, .flip-front {
   position: absolute; inset: 0; backface-visibility: hidden;
   border: 1px solid var(--line); border-radius: 4px; overflow: hidden;
@@ -287,20 +354,31 @@
 .flip.rare-ULTIMATE .flip-front { border-color: var(--win); }
 
 .flip.is-rare .flip-in { box-shadow: 0 0 34px -4px var(--win); }
-.flip.is-rare.is-open .flip-in { animation: rare-pop .5s .45s cubic-bezier(.2,.9,.3,1.4) both; }
-@keyframes rare-pop {
-  0% { transform: rotateY(0) scale(1); }
-  45% { transform: rotateY(0) scale(1.12); }
-  100% { transform: rotateY(0) scale(1); }
+/* no fill before it starts - otherwise it would cover the turn above */
+.flip.is-rare.is-open .flip-in {
+  animation: flip-arc .62s cubic-bezier(.3,.7,.3,1.15) both, rare-pop .55s .62s cubic-bezier(.2,.9,.3,1.4);
 }
+@keyframes rare-pop {
+  0%   { transform: rotateY(0) translateZ(0) scale(1); }
+  45%  { transform: rotateY(-8deg) translateZ(60px) scale(1.08); }
+  100% { transform: rotateY(0) translateZ(0) scale(1); }
+}
+/* the light catches the card as it turns */
+.flip-front::after {
+  content: ''; position: absolute; inset: 0; z-index: 3; pointer-events: none; opacity: 0;
+  background: linear-gradient(105deg, transparent 35%, rgba(255,255,255,.45) 50%, transparent 65%);
+}
+.flip.is-open .flip-front::after { animation: sheen .9s .3s ease-out both; }
 
+/* the best piece floats out of the grid and sways in space */
+.flip.is-top { z-index: 2; }
 .flip.is-top .flip-in {
   box-shadow: 0 0 60px -6px var(--win), 0 0 0 2px var(--win) inset;
-  animation: top-pulse 1.4s ease-in-out infinite;
+  animation: top-float 2.6s ease-in-out infinite;
 }
-@keyframes top-pulse {
-  0%, 100% { transform: rotateY(0) scale(1.04); }
-  50%      { transform: rotateY(0) scale(1.1); }
+@keyframes top-float {
+  0%, 100% { transform: rotateY(-9deg) rotateX(4deg) translateZ(70px) scale(1.04); }
+  50%      { transform: rotateY(9deg) rotateX(-3deg) translateZ(95px) scale(1.07); }
 }
 
 /* ====================================================================== */
@@ -332,6 +410,7 @@
 
 .unlock-stage {
   position: relative; height: min(70vh, 560px);
+  perspective: 1300px;
   display: flex; align-items: center; justify-content: center;
   /* the rings sit at scale(1.8) at rest and the sparks fly far out - even while
      they are invisible they would stretch the reveal and make a scrollbar */
@@ -339,19 +418,26 @@
 }
 .unlock-stage.phase-burst { animation: stage-shake .45s cubic-bezier(.36,.07,.19,.97) both; }
 
-.unlock-rings { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; z-index: 1; }
-.unlock-rings i { position: absolute; border: 1px solid var(--gold); border-radius: 50%; opacity: 0; transform: scale(1.8); }
+/* the rings are orbits tipped into the depth, each at its own angle */
+.unlock-rings { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; z-index: 1; perspective: 900px; }
+.unlock-rings i {
+  --tip: 64deg;
+  position: absolute; border: 1px solid var(--gold); border-radius: 50%; opacity: 0;
+  transform: rotateX(var(--tip)) scale(1.8);
+}
 .unlock-rings i:nth-child(1) { width: min(46vh, 380px); aspect-ratio: 1; border-style: dashed; }
 .unlock-rings i:nth-child(2) { width: min(62vh, 520px); aspect-ratio: 1; border-color: var(--win); }
 .unlock-rings i:nth-child(3) { width: min(80vh, 680px); aspect-ratio: 1; border-style: dotted; }
+.unlock-rings i:nth-child(2) { --tip: 72deg; }
+.unlock-rings i:nth-child(3) { --tip: 56deg; }
 
 .phase-charge .unlock-rings i { animation: ring-in 1.6s cubic-bezier(.4,0,.2,1) both; }
 .phase-charge .unlock-rings i:nth-child(2) { animation-delay: .12s; }
 .phase-charge .unlock-rings i:nth-child(3) { animation-delay: .24s; }
 @keyframes ring-in {
-  0%   { opacity: 0;   transform: scale(1.9) rotate(0deg); }
+  0%   { opacity: 0;   transform: rotateX(var(--tip)) rotateY(-12deg) scale(1.9) rotate(0deg); }
   35%  { opacity: .85; }
-  100% { opacity: 0;   transform: scale(.32) rotate(190deg); }
+  100% { opacity: 0;   transform: rotateX(var(--tip)) rotateY(14deg) scale(.32) rotate(190deg); }
 }
 
 .unlock-motes { position: absolute; top: 50%; left: 50%; pointer-events: none; z-index: 2; }
@@ -367,8 +453,41 @@
   100% { opacity: 0; transform: translate(0,0) rotate(220deg) scale(1.4); }
 }
 
+/* The card spins like a coin while it charges. The wrapper turns, the card and
+   its back keep their own scale. No transition here on purpose: the spin ends
+   at 1080deg = facing the front, and removing it must not spin back. */
+.unlock-spin { position: relative; z-index: 3; transform-style: preserve-3d; }
+.phase-charge .unlock-spin { animation: coin-spin 1.6s cubic-bezier(.5,0,.4,1) both; }
+@keyframes coin-spin {
+  0%   { transform: rotateY(-25deg) rotateX(8deg); }
+  100% { transform: rotateY(1080deg) rotateX(0deg); }
+}
+.phase-open .unlock-spin { animation: card-hover 3.2s .9s ease-in-out infinite; }
+@keyframes card-hover {
+  0%, 100% { transform: rotateY(-5deg) rotateX(3deg) translateZ(0); }
+  50%      { transform: rotateY(5deg) rotateX(-2deg) translateZ(24px); }
+}
+.unlock-back {
+  position: absolute; inset: 0; border-radius: 4px; overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+  border: 1px solid rgba(200,170,110,.5);
+  background:
+    repeating-linear-gradient(60deg, rgba(200,170,110,.07) 0 2px, transparent 2px 10px),
+    linear-gradient(160deg, #12212e, #070c12);
+  backface-visibility: hidden;
+  transform: rotateY(180deg) scale(.34);
+  transition: transform .85s cubic-bezier(.2,.9,.3,1.25), opacity .4s ease;
+}
+.phase-charge .unlock-back { animation: back-tremble 1.6s ease-in-out both; }
+@keyframes back-tremble {
+  0%   { transform: rotateY(180deg) scale(.34); }
+  70%  { transform: rotateY(180deg) scale(.3); }
+  100% { transform: rotateY(180deg) scale(.26); }
+}
+.phase-burst .unlock-back, .phase-open .unlock-back { opacity: 0; transform: rotateY(180deg) scale(1); }
 .unlock-card {
   position: relative; z-index: 3;
+  backface-visibility: hidden;
   width: min(64vw, 900px); aspect-ratio: 16/9;
   border: 1px solid var(--line); border-radius: 4px; overflow: hidden; background: #060a0e;
   transform: scale(.34); opacity: .35; filter: grayscale(1) brightness(.5);
@@ -446,6 +565,7 @@
 .rr-stage {
   --charge: 0;
   position: relative; height: min(72vh, 600px);
+  perspective: 1100px;
   /* rings, rays and shards reach far out - without clipping they would make a scrollbar */
   overflow: hidden;
 }
@@ -482,7 +602,8 @@
   position: absolute; left: 50%; top: 50%; z-index: 1; pointer-events: none;
   width: min(62vh, 540px); aspect-ratio: 1; border-radius: 50%;
   border: 1px dashed rgba(200,170,110,.4);
-  transform: translate(-50%, -50%); opacity: 0;
+  /* --tilt follows the orbit of the shards as it tips into the depth (reel.js) */
+  transform: translate(-50%, -50%) rotateX(var(--tilt, 0deg)); opacity: 0;
   transition: opacity .5s ease;
 }
 .rr-rune-2 { width: min(46vh, 400px); border-style: dotted; border-color: rgba(10,200,185,.45); }
@@ -490,8 +611,8 @@
 .phase-offer .rr-rune-2, .phase-vortex .rr-rune-2 { animation-direction: reverse; }
 .phase-vortex .rr-rune { animation-duration: .9s; }
 @keyframes rune-spin {
-  from { transform: translate(-50%, -50%) rotate(0deg); }
-  to   { transform: translate(-50%, -50%) rotate(360deg); }
+  from { transform: translate(-50%, -50%) rotateX(var(--tilt, 0deg)) rotate(0deg); }
+  to   { transform: translate(-50%, -50%) rotateX(var(--tilt, 0deg)) rotate(360deg); }
 }
 
 /* the core, growing with the vortex (--charge 0..1 is set by JS) */
@@ -533,7 +654,8 @@
   transition: transform .45s cubic-bezier(.2,.9,.3,1.35), opacity .25s ease;
 }
 .rr-portal img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.phase-portal .rr-portal { transform: translate(-50%, -50%) scale(.6); opacity: 1; }
+/* every flash turns the portal a little in space (--pry from reel.js) */
+.phase-portal .rr-portal { transform: translate(-50%, -50%) scale(.6) rotateX(14deg) rotateY(var(--pry, 0deg)); opacity: 1; }
 /* a glitch while they flash: desaturated and with split colour channels */
 .phase-portal .rr-portal img {
   filter: saturate(.55) brightness(.85) contrast(1.15)
@@ -551,7 +673,7 @@
   50%      { box-shadow: 0 0 110px 0 var(--flick), inset 0 0 40px rgba(0,0,0,.5); }
 }
 .phase-bloom .rr-portal {
-  transform: translate(-50%, -50%) scale(1); opacity: 1;
+  transform: translate(-50%, -50%) scale(1) rotateX(0deg) rotateY(0deg); opacity: 1;
   border-color: var(--win);
   box-shadow: 0 0 120px -10px var(--win), 0 0 0 1px var(--win) inset;
   transition: transform .85s cubic-bezier(.2,.9,.3,1.3), box-shadow .85s ease;
@@ -589,22 +711,614 @@
   animation: slam .55s cubic-bezier(.15,.9,.25,1.3) both;
 }
 
+/* ====================================================================== */
+/*  OPENING STYLES - shared (reel.js: open, vault, warp, pack)             */
+/* ====================================================================== */
+
+/* --glow = the colour of the rarity climb, --win the same for the shared glow */
+.ox-stage {
+  --glow: var(--gold);
+  position: relative; height: min(68vh, 600px);
+  perspective: 1400px;
+  /* the beam, the rays and the shards reach far out */
+  overflow: hidden;
+}
+.ox-stage.is-hit { animation: stage-shake .45s cubic-bezier(.36,.07,.19,.97) both; }
+.ox-stage.is-quake { animation: ox-quake .9s cubic-bezier(.36,.07,.19,.97) both; }
+@keyframes ox-quake {
+  0%, 100% { transform: translate(0, 0) rotate(0); }
+  8%  { transform: translate(-16px, 9px) rotate(-.6deg); }
+  18% { transform: translate(15px, -10px) rotate(.5deg); }
+  30% { transform: translate(-12px, -7px) rotate(-.4deg); }
+  44% { transform: translate(10px, 8px) rotate(.3deg); }
+  60% { transform: translate(-7px, -4px); }
+  76% { transform: translate(4px, 3px); }
+  90% { transform: translate(-2px, -1px); }
+}
+
+/* the big label of the climb: COMMON > EPIC > LEGENDARY > ... */
+.ox-tier {
+  position: absolute; left: 0; right: 0; top: 7%; z-index: 40; pointer-events: none;
+  text-align: center; font-size: clamp(26px, 4.4vw, 46px); font-weight: 800; letter-spacing: .3em;
+  color: var(--glow); text-shadow: 0 0 18px var(--glow), 0 0 50px var(--glow);
+  opacity: 0;
+}
+.ox-tier.is-slam { animation: tier-slam .42s cubic-bezier(.15,.9,.25,1.3) both; }
+@keyframes tier-slam {
+  0%   { opacity: 0; transform: scale(1.9); filter: blur(8px); letter-spacing: .9em; }
+  100% { opacity: 1; transform: scale(1);   filter: none;      letter-spacing: .3em; }
+}
+.ox-tier.is-final { font-size: clamp(34px, 6.4vw, 72px); }
+.ox-tier.is-final.is-slam { animation: tier-slam .55s cubic-bezier(.15,.9,.25,1.3) both, tier-glow 1s .55s ease-in-out infinite alternate; }
+@keyframes tier-glow { to { text-shadow: 0 0 30px var(--glow), 0 0 90px var(--glow), 0 0 140px var(--glow); } }
+.phase-cards .ox-tier { opacity: 0 !important; transition: opacity .4s ease; animation: none; }
+
+/* the held breath before the last step: the world goes dark around the light */
+.ox-vignette {
+  position: absolute; inset: 0; z-index: 30; pointer-events: none; opacity: 0;
+  background: radial-gradient(ellipse at 50% 55%, transparent 18%, rgba(0,0,0,.88) 70%);
+  transition: opacity .25s ease;
+}
+.ox-stage.is-breath .ox-vignette { opacity: 1; transition-duration: .5s; }
+
+.ox-flash {
+  position: absolute; inset: 0; z-index: 35; pointer-events: none; opacity: 0;
+  background: radial-gradient(circle at 50% 55%, #fff 0%, var(--glow) 34%, transparent 72%);
+}
+.ox-shock {
+  position: absolute; left: 50%; top: 55%; z-index: 34; pointer-events: none;
+  width: 160px; height: 160px; margin: -80px 0 0 -80px;
+  border: 3px solid var(--glow); border-radius: 50%; opacity: 0;
+}
+.phase-burst .ox-flash, .phase-tear .ox-flash, .phase-exit .ox-flash { animation: flash .75s ease-out both; }
+.phase-burst .ox-shock, .phase-tear .ox-shock, .phase-exit .ox-shock { animation: shock 1s cubic-bezier(.1,.7,.3,1) both; }
+
+/* god rays behind the opened chest / pack / the warp exit */
+.ox-rays {
+  position: absolute; left: 50%; top: 52%; z-index: 0; pointer-events: none;
+  width: 170vmax; height: 170vmax;
+  background: repeating-conic-gradient(from 0deg, var(--glow) 0deg 3deg, transparent 3deg 14deg);
+  -webkit-mask-image: radial-gradient(circle, #000 0%, transparent 46%);
+          mask-image: radial-gradient(circle, #000 0%, transparent 46%);
+  transform: translate(-50%, -50%); opacity: 0;
+}
+.phase-burst .ox-rays, .phase-tear .ox-rays, .phase-exit .ox-rays {
+  animation: rays-in 1s ease-out both, rays-spin 18s linear infinite;
+}
+
+/* --- the cards --- */
+
+.ox-card {
+  position: absolute; left: 50%; top: 50%; z-index: 10;
+  width: var(--cw, 220px);
+  margin: calc(var(--cw, 220px) * -.28125) 0 0 calc(var(--cw, 220px) / -2);
+  opacity: 0; will-change: transform, opacity;
+  transition: translate .25s ease;
+}
+/* the cards are placed by JS - the cascade's dealing animation would fight it */
+.flip.is-free { animation: none; }
+.flip.is-icon .flip-front img { object-fit: contain; padding: 8%; }
+.ox-card.is-solo .flip-name { font-size: 18px; padding: 30px 12px 10px; }
+.ox-card.is-solo .rface-label { font-size: 16px; letter-spacing: 5px; }
+.ox-card.is-solo .flip-in { box-shadow: 0 30px 80px -20px rgba(0,0,0,.9); }
+
+/* the back of a dealt card: a framed hex with a light running over it */
+.ox-card .flip-back {
+  border-color: rgba(200,170,110,.6);
+  background:
+    radial-gradient(circle at 50% 50%, rgba(200,170,110,.22) 0%, transparent 55%),
+    repeating-linear-gradient(60deg, rgba(200,170,110,.06) 0 2px, transparent 2px 10px),
+    repeating-linear-gradient(-60deg, rgba(200,170,110,.04) 0 2px, transparent 2px 10px),
+    linear-gradient(160deg, #18304a, #0a131d 60%, #060a0f);
+  box-shadow: inset 0 0 0 5px #0a121a, inset 0 0 0 6px rgba(200,170,110,.4), inset 0 0 40px rgba(0,0,0,.7);
+}
+.ox-card .flip-hex {
+  background: radial-gradient(circle, rgba(240,230,210,.35), transparent 70%);
+  box-shadow: 0 0 24px rgba(200,170,110,.35), inset 0 0 18px rgba(200,170,110,.3);
+  border-color: rgba(226,194,122,.85);
+}
+.ox-card .flip-hex::after {
+  content: ''; display: block; width: 46%; height: 46%; margin: 27%;
+  border: 2px solid rgba(226,194,122,.7); box-shadow: 0 0 10px rgba(226,194,122,.5);
+}
+.ox-card .flip-back::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background: linear-gradient(105deg, transparent 38%, rgba(255,255,255,.16) 50%, transparent 62%);
+  background-size: 250% 100%; animation: back-sheen 2.8s ease-in-out infinite;
+}
+@keyframes back-sheen {
+  from { background-position: 120% 0; }
+  to   { background-position: -120% 0; }
+}
+
+/* pack: rare cards glow in their colour while still face down */
+.ox-card.has-aura .flip:not(.is-open) .flip-in { animation: aura-pulse 1.1s ease-in-out infinite alternate; }
+@keyframes aura-pulse {
+  from { box-shadow: 0 0 16px 0 var(--win), 0 0 0 1px var(--win); }
+  to   { box-shadow: 0 0 46px 8px var(--win), 0 0 0 2px var(--win); }
+}
+.pk-stage.is-picking .ox-card { cursor: pointer; }
+.pk-stage.is-picking .ox-card:hover { translate: 0 -14px 40px; }
+
+/* ====================================================================== */
+/*  VAULT - a CSS box with a hinged lid                                   */
+/* ====================================================================== */
+
+.vx-stage { background: radial-gradient(ellipse at 50% 70%, #0c1823 0%, transparent 70%); }
+
+.vx-drop {
+  position: absolute; left: 50%; top: 60%; z-index: 5;
+  transform: translate(-50%, -50%);
+}
+.phase-drop .vx-drop { animation: vx-fall var(--t-drop, 560ms) cubic-bezier(.55,0,1,.45) both; }
+@keyframes vx-fall {
+  from { transform: translate(-50%, calc(-50% - 110vh)); }
+  to   { transform: translate(-50%, -50%); }
+}
+/* the squash when it lands, then the rattle of the climb */
+.vx-shake { perspective: 1200px; }
+.phase-drop .vx-shake { animation: vx-squash .5s var(--t-drop, 560ms) cubic-bezier(.2,.9,.3,1.4) both; }
+@keyframes vx-squash {
+  0%   { transform: scale(1.18, .78) translateY(18px); }
+  45%  { transform: scale(.94, 1.08) translateY(-10px); }
+  100% { transform: none; }
+}
+.phase-charge .vx-shake { animation: vx-rattle .09s linear infinite; }
+@keyframes vx-rattle {
+  0%   { transform: translate(calc(var(--shake) * 1.6px), calc(var(--shake) * -1px)) rotate(calc(var(--shake) * .5deg)); }
+  50%  { transform: translate(calc(var(--shake) * -1.6px), calc(var(--shake) * .8px)) rotate(calc(var(--shake) * -.5deg)); }
+  100% { transform: translate(calc(var(--shake) * 1px), calc(var(--shake) * 1px)) rotate(0); }
+}
+.phase-cards .vx-drop {
+  transform: translate(-50%, calc(-50% + 120px)) scale(.7); opacity: 0;
+  transition: transform .8s cubic-bezier(.5,0,.75,0), opacity .7s ease .1s;
+}
+
+/* a slow sway so the depth reads */
+.vx-turn { transform-style: preserve-3d; animation: vx-sway 5s ease-in-out infinite alternate; }
+@keyframes vx-sway {
+  from { transform: rotateY(-8deg); }
+  to   { transform: rotateY(8deg); }
+}
+
+.vx-chest {
+  --W: 280px; --H: 150px; --D: 190px; --L: 58px;
+  position: relative; width: var(--W); height: var(--H);
+  transform-style: preserve-3d;
+  transform: rotateX(-22deg) rotateY(-28deg);
+}
+/* a jolt on every step of the climb - separate properties, so the angle above stays */
+.vx-chest.is-jolt { animation: vx-jolt .22s ease-out; }
+@keyframes vx-jolt {
+  0%   { translate: 0 0; scale: 1; }
+  35%  { translate: 0 -16px; scale: 1.05; }
+  100% { translate: 0 0; scale: 1; }
+}
+
+.vx-face {
+  position: absolute; box-sizing: border-box;
+  background:
+    linear-gradient(90deg, transparent 14%, #a8873f 14%, #e2c27a 16%, #a8873f 18%, transparent 18%,
+                           transparent 82%, #a8873f 82%, #e2c27a 84%, #a8873f 86%, transparent 86%),
+    linear-gradient(165deg, #263a4f 0%, #132232 50%, #0a121b 100%);
+  border: 3px solid #b8964f;
+  box-shadow: inset 0 0 0 2px #2c210e, inset 0 0 30px rgba(0,0,0,.65);
+}
+.vx-front  { inset: 0; transform: translateZ(calc(var(--D) / 2)); }
+.vx-back   { inset: 0; transform: rotateY(180deg) translateZ(calc(var(--D) / 2)); }
+.vx-left, .vx-right { top: 0; width: var(--D); height: var(--H); left: calc((var(--W) - var(--D)) / 2); }
+.vx-left   { transform: rotateY(-90deg) translateZ(calc(var(--W) / 2)); filter: brightness(.55); }
+.vx-right  { transform: rotateY(90deg) translateZ(calc(var(--W) / 2)); filter: brightness(.8); }
+.vx-bottom { left: 0; width: var(--W); height: var(--D); top: calc((var(--H) - var(--D)) / 2); transform: rotateX(-90deg) translateZ(calc(var(--H) / 2)); filter: brightness(.3); }
+
+/* light leaking out of the seam under the lid (--leak 0..1 from the climb) */
+.vx-front::before {
+  content: ''; position: absolute; left: 4%; right: 4%; top: -3px; height: 4px;
+  background: #fff; box-shadow: 0 0 14px 4px var(--glow), 0 0 44px 14px var(--glow);
+  opacity: var(--leak, 0);
+}
+/* the glowing inside, seen once the lid is up */
+.vx-core {
+  position: absolute; left: 0; width: var(--W); height: var(--D); top: calc((var(--H) - var(--D)) / 2);
+  transform: rotateX(90deg) translateZ(calc(var(--H) / 2 - 6px));
+  background: radial-gradient(ellipse, #fff 0%, var(--glow) 35%, transparent 75%);
+  opacity: calc(var(--leak, 0) * .7);
+}
+
+.vx-lid {
+  position: absolute; left: 0; top: calc(var(--L) * -1);
+  width: var(--W); height: var(--L);
+  transform-style: preserve-3d;
+  /* the hinge: the lid's bottom back edge */
+  transform-origin: 50% 100% calc(var(--D) / -2);
+  transition: transform var(--t-lid, 700ms) cubic-bezier(.2,1.7,.4,1);
+}
+.phase-burst .vx-lid, .phase-cards .vx-lid { transform: rotateX(125deg); }
+.vx-lf { inset: 0; transform: translateZ(calc(var(--D) / 2)); }
+.vx-lb { inset: 0; transform: rotateY(180deg) translateZ(calc(var(--D) / 2)); }
+.vx-ll, .vx-lr { top: 0; width: var(--D); height: var(--L); left: calc((var(--W) - var(--D)) / 2); }
+.vx-ll { transform: rotateY(-90deg) translateZ(calc(var(--W) / 2)); filter: brightness(.55); }
+.vx-lr { transform: rotateY(90deg) translateZ(calc(var(--W) / 2)); filter: brightness(.8); }
+.vx-lt, .vx-lu { left: 0; width: var(--W); height: var(--D); top: calc((var(--L) - var(--D)) / 2); }
+.vx-lt { transform: rotateX(90deg) translateZ(calc(var(--L) / 2)); filter: brightness(1.2); }
+.vx-lu {
+  transform: rotateX(-90deg) translateZ(calc(var(--L) / 2));
+  background: radial-gradient(ellipse, var(--glow) 0%, #0a121b 80%);
+}
+.vx-lf::after {
+  content: ''; position: absolute; left: 4%; right: 4%; bottom: -3px; height: 4px;
+  background: #fff; box-shadow: 0 0 14px 4px var(--glow), 0 0 44px 14px var(--glow);
+  opacity: var(--leak, 0);
+}
+
+/* the emblem: a gold ring around a gem lit by the climb */
+.vx-emblem {
+  position: absolute; left: 50%; top: 50%; width: 58px; height: 58px; margin: -29px 0 0 -29px;
+  border-radius: 50%; border: 3px solid #e2c27a;
+  background: radial-gradient(circle, #fff 0%, var(--glow) 30%, #0a121b 72%);
+  box-shadow: 0 0 calc(10px + var(--leak, 0) * 40px) var(--glow), inset 0 0 12px rgba(0,0,0,.8);
+}
+.vx-emblem::after {
+  content: ''; position: absolute; inset: 14px; transform: rotate(45deg);
+  border: 2px solid rgba(255,255,255,.75);
+}
+.vx-lt .vx-emblem { width: 70px; height: 70px; margin: -35px 0 0 -35px; }
+
+.vx-shadow {
+  position: absolute; left: 50%; top: calc(60% + 105px); z-index: 1;
+  width: 420px; height: 70px; margin-left: -210px; border-radius: 50%;
+  background: radial-gradient(ellipse, rgba(0,0,0,.85), transparent 70%);
+}
+.phase-drop .vx-shadow { animation: vx-shadow var(--t-drop, 560ms) cubic-bezier(.55,0,1,.45) both; }
+@keyframes vx-shadow { from { transform: scale(.15); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+.phase-charge .vx-shadow { box-shadow: 0 0 calc(var(--leak, 0) * 120px) calc(var(--leak, 0) * 20px) var(--glow); }
+.phase-cards .vx-shadow { opacity: 0; transition: opacity .6s ease; }
+
+/* the beam out of the opened chest */
+.vx-beam {
+  position: absolute; left: 50%; bottom: 40%; z-index: 2; pointer-events: none;
+  width: 420px; height: 130vh; margin-left: -210px;
+  background: linear-gradient(0deg, #fff 0%, var(--glow) 18%, transparent 85%);
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 35%, #000 65%, transparent);
+          mask-image: linear-gradient(90deg, transparent, #000 35%, #000 65%, transparent);
+  transform-origin: 50% 100%; transform: scaleY(0) scaleX(.3); opacity: 0;
+  mix-blend-mode: screen;
+}
+.phase-burst .vx-beam { animation: vx-beam 1.1s cubic-bezier(.2,.9,.3,1) both; }
+.phase-cards .vx-beam { animation: vx-beam-out .9s ease both; }
+@keyframes vx-beam {
+  0%   { opacity: 0; transform: scaleY(0) scaleX(.3); }
+  25%  { opacity: 1; transform: scaleY(1) scaleX(1.2); }
+  100% { opacity: .75; transform: scaleY(1) scaleX(.85); }
+}
+@keyframes vx-beam-out {
+  from { opacity: .75; transform: scaleY(1) scaleX(.85); }
+  to   { opacity: 0; transform: scaleY(1) scaleX(0); }
+}
+
+/* ====================================================================== */
+/*  WARP - hyperspace on a canvas                                          */
+/* ====================================================================== */
+
+.wp-stage { background: #02040a; }
+.wp-canvas { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 0; display: block; }
+/* the white-hot point we fly into; --speed 0..1 from the climb */
+.wp-core {
+  position: absolute; left: 50%; top: 50%; z-index: 1; pointer-events: none;
+  width: 260px; height: 260px; margin: -130px 0 0 -130px; border-radius: 50%;
+  background: radial-gradient(circle, #fff 0%, var(--glow) 22%, transparent 66%);
+  opacity: calc(.15 + var(--speed, 0) * .85);
+  transform: scale(calc(.25 + var(--speed, 0) * 1.6));
+  transition: transform .35s ease, opacity .35s ease;
+}
+.phase-ignite .wp-core { opacity: .35; }
+.wp-stage.is-pulse .wp-core { animation: wp-pulse .35s ease-out; }
+@keyframes wp-pulse { 0% { filter: brightness(2.6); } 100% { filter: none; } }
+.phase-exit .wp-core { transform: scale(7); opacity: 0; transition: transform .45s ease-in, opacity .6s ease .1s; }
+.phase-cards .wp-core { opacity: 0; }
+/* the tunnel pulls the edges in */
+.phase-jump.wp-stage::after {
+  content: ''; position: absolute; inset: 0; z-index: 2; pointer-events: none;
+  background: radial-gradient(ellipse at 50% 50%, transparent 40%, rgba(0,0,0,.75) 100%);
+}
+
+/* ====================================================================== */
+/*  PACK - a holo pack that follows the mouse                              */
+/* ====================================================================== */
+
+.pk-stage { --mx: .5; --my: .5; }
+.pk-pack {
+  position: absolute; left: 50%; top: 50%; z-index: 6;
+  width: min(30vh, 250px); aspect-ratio: 5 / 7.4;
+  transform: translate(-50%, -50%);
+  perspective: 900px; cursor: pointer;
+}
+.phase-float .pk-pack { animation: pk-in .7s cubic-bezier(.2,.9,.3,1.25) both, pk-bob 3s .7s ease-in-out infinite; }
+@keyframes pk-in {
+  from { transform: translate(-50%, 40%) scale(.6) rotate(-8deg); opacity: 0; }
+  to   { transform: translate(-50%, -50%); opacity: 1; }
+}
+@keyframes pk-bob {
+  0%, 100% { transform: translate(-50%, -50%); }
+  50%      { transform: translate(-50%, calc(-50% - 12px)); }
+}
+.phase-charge .pk-pack { animation: pk-rattle .08s linear infinite; }
+@keyframes pk-rattle {
+  0%   { transform: translate(calc(-50% + var(--shake) * 1.5px), -50%) rotate(calc(var(--shake) * .6deg)); }
+  50%  { transform: translate(calc(-50% - var(--shake) * 1.5px), calc(-50% + var(--shake) * .8px)) rotate(calc(var(--shake) * -.6deg)); }
+  100% { transform: translate(-50%, -50%); }
+}
+.pk-pack.is-jolt .pk-tilt { animation: pk-jolt .2s ease-out; }
+@keyframes pk-jolt { 35% { scale: 1.07; } }
+.phase-cards .pk-pack {
+  transform: translate(-50%, 80%) rotate(9deg); opacity: 0;
+  transition: transform .8s cubic-bezier(.5,0,.75,0), opacity .6s ease .15s;
+}
+
+.pk-tilt {
+  position: absolute; inset: 0; transform-style: preserve-3d;
+  transform: rotateY(calc((var(--mx) - .5) * 40deg)) rotateX(calc((.5 - var(--my)) * 30deg));
+  transition: transform .2s ease-out;
+}
+.pk-body {
+  position: absolute; inset: 0; border-radius: 10px; overflow: hidden;
+  background:
+    repeating-linear-gradient(90deg, #e2c27a 0 6px, #8a7344 6px 12px) top / 100% 9px no-repeat,
+    repeating-linear-gradient(90deg, #e2c27a 0 6px, #8a7344 6px 12px) bottom / 100% 9px no-repeat,
+    linear-gradient(160deg, #20344a 0%, #0e1823 60%, #070c12 100%);
+  border: 2px solid #b8964f;
+  box-shadow: 0 30px 60px -20px rgba(0,0,0,.9), 0 0 calc(20px + var(--leak, 0) * 70px) color-mix(in srgb, var(--glow) 70%, transparent);
+}
+/* the holo foil: a rainbow that shifts with the mouse plus a moving sheen */
+/* overlay keeps the dark pack dark - color-dodge turned all of it into a rainbow */
+.pk-foil {
+  position: absolute; inset: 0; mix-blend-mode: overlay; opacity: .55;
+  background:
+    linear-gradient(115deg, transparent 30%, rgba(255,255,255,.75) calc(30% + var(--mx) * 30%), transparent calc(45% + var(--mx) * 30%)),
+    conic-gradient(from calc(var(--mx) * 360deg) at calc(var(--mx) * 100%) calc(var(--my) * 100%),
+      #ff3c8e, #ffd23c, #3cffb4, #3c9eff, #c43cff, #ff3c8e);
+}
+.pk-logo {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px;
+}
+.pk-logo b {
+  font-size: clamp(30px, 5.4vh, 48px); font-weight: 900; letter-spacing: .14em;
+  background: linear-gradient(180deg, #fff6dc, #e2c27a 45%, #8a7344);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  filter: drop-shadow(0 2px 6px rgba(0,0,0,.8));
+}
+.pk-logo span { font-size: 12px; letter-spacing: .3em; text-transform: uppercase; color: var(--gold-bright); opacity: .85; }
+.pk-gem {
+  width: 54px; height: 54px; transform: rotate(45deg);
+  border: 3px solid #e2c27a;
+  background: radial-gradient(circle, #fff 0%, var(--glow) 35%, #0a121b 75%);
+  box-shadow: 0 0 calc(12px + var(--leak, 0) * 40px) var(--glow);
+}
+/* the tear-off strip with a dashed line under it */
+.pk-strip {
+  position: absolute; left: 0; right: 0; top: 0; height: 15%; z-index: 2; border-radius: 10px 10px 0 0;
+  border-bottom: 2px dashed rgba(240,230,210,.6);
+}
+.phase-tear .pk-strip, .phase-cards .pk-strip {
+  background: linear-gradient(160deg, #2a4058, #101c28);
+  border: 2px solid #b8964f;
+  animation: pk-strip 1s cubic-bezier(.2,.8,.3,1) forwards;
+}
+@keyframes pk-strip {
+  0%   { transform: none; opacity: 1; }
+  100% { transform: translate(200px, -340px) rotate(48deg); opacity: 0; }
+}
+/* the light pressing out of the top seam */
+.pk-light {
+  position: absolute; left: 6%; right: 6%; top: 14%; height: 5px; z-index: 3; border-radius: 4px;
+  background: #fff; box-shadow: 0 0 16px 5px var(--glow), 0 0 60px 18px var(--glow);
+  opacity: var(--leak, 0);
+}
+.phase-tear .pk-light {
+  top: -40vh; height: 55vh; left: 10%; right: 10%; border-radius: 40%;
+  background: linear-gradient(0deg, #fff, var(--glow) 30%, transparent);
+  box-shadow: none; opacity: .85; transition: top .3s ease-out, height .3s ease-out;
+}
+
+.pk-hint {
+  position: absolute; left: 0; right: 0; bottom: 4%; z-index: 41; pointer-events: none;
+  text-align: center; font-size: 13px; letter-spacing: .25em; text-transform: uppercase; color: var(--gold-bright);
+  animation: label-pulse 1.6s ease-in-out infinite;
+}
+.pk-all { position: absolute; right: 18px; bottom: 14px; z-index: 42; }
+
+@media (max-width: 700px) {
+  .vx-chest { --W: 200px; --H: 110px; --D: 140px; --L: 42px; }
+  .vx-shadow { width: 300px; margin-left: -150px; top: calc(60% + 80px); }
+}
+
+/* ====================================================================== */
+/*  SHRINE - rendered in Blender, composited by WebGL, cards in CSS 3D (reel.js) */
+/* ====================================================================== */
+
+/* the render is 16:9; the edges fade into the dark. The cards may reach past the stage. */
+/* vyska = okno bez titulku, tlacitek a okraju odhaleni (~310 px) - jinak tlacitka spadnou pod okraj */
+.sx-stage {
+  height: auto; aspect-ratio: 16 / 9; width: min(100%, calc(min(100vh - 310px, 720px) * 16 / 9)); margin: 0 auto;
+  background: transparent; overflow: visible;
+  perspective: var(--persp, 1400px); perspective-origin: 50% 46%;
+}
+/* slunce paprsku presahuje scenu do sirky okna - oriznout ho ma oblast karet, jinak by
+   natahlo odhaleni o ~1600 px prazdneho scrollovani (overflow: clip nezaklada scroll kontejner) */
+.reveal-cards:has(.sx-stage) { position: relative; overflow: clip; }
+/* po otevreni 1 bedny: cedule by jen opakovala jmeno z karty; detail a tvoje skiny lezi
+   ve spodku sceny (ta uz je tma) - pod ni by odsunuly tlacitka mimo okno */
+.reveal-cards:has(.sx-stage) { display: grid; grid-template-columns: 100%; grid-template-rows: 1fr auto auto; }
+.reveal-cards:has(.sx-stage) > .reel-host { grid-row: 1 / -1; grid-column: 1; }
+.reveal-cards:has(.sx-stage) > .reel-banner { display: none; }
+.reveal-cards:has(.sx-stage) > .detail-open-btn { grid-row: 2; grid-column: 1; justify-self: center; z-index: 5; margin: 0 0 10px; }
+.reveal-cards:has(.sx-stage) > .skins-owned { grid-row: 3; grid-column: 1; z-index: 5; justify-self: center; width: auto; max-width: 90%; margin: 0 0 3%; }
+/* karta a slunce se pro ne posunou nahoru */
+.sx-world, .sx-sun { transition: top .6s cubic-bezier(.2, .8, .2, 1); }
+.reveal-cards:has(.skins-owned, .detail-open-btn) .sx-world,
+.reveal-cards:has(.skins-owned, .detail-open-btn) .sx-sun { top: 36%; }
+.sx-canvas {
+  position: absolute; inset: 0; width: 100%; height: 100%; display: block; z-index: 0;
+  cursor: grab; touch-action: none;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent), linear-gradient(0deg, transparent, #000 10%, #000 90%, transparent);
+  -webkit-mask-composite: source-in;
+          mask-image: linear-gradient(90deg, transparent, #000 12%, #000 88%, transparent), linear-gradient(0deg, transparent, #000 10%, #000 90%, transparent);
+          mask-composite: intersect;
+}
+.sx-canvas:active { cursor: grabbing; }
+.phase-climax .sx-canvas { cursor: default; }
+.sx-trails { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; }
+/* the sun of rays behind the fan, in the rarest card's colour */
+.sx-sun {
+  position: absolute; left: 50%; top: 46%; width: 220vmax; height: 220vmax; margin: -110vmax 0 0 -110vmax;
+  z-index: 1; pointer-events: none; opacity: 0; mix-blend-mode: screen;
+  background: repeating-conic-gradient(from 0deg, var(--sun, var(--gold)) 0deg 2.2deg, transparent 2.2deg 9deg);
+  -webkit-mask-image: radial-gradient(circle, rgba(0,0,0,.9) 0%, rgba(0,0,0,.35) 18%, transparent 42%);
+          mask-image: radial-gradient(circle, rgba(0,0,0,.9) 0%, rgba(0,0,0,.35) 18%, transparent 42%);
+}
+.sx-world {
+  position: absolute; left: 50%; top: 46%; width: 0; height: 0; z-index: 3;
+  transform-style: preserve-3d; transform-origin: 0 0;
+}
+.sx-hint {
+  position: absolute; left: 0; right: 0; bottom: 6%; z-index: 4; pointer-events: none;
+  text-align: center; font-size: 12px; font-weight: 600; letter-spacing: .24em; text-transform: uppercase;
+  color: rgba(230, 236, 245, .7); opacity: 0; transition: opacity .5s ease;
+}
+.sx-hint.is-on { opacity: 1; animation: sx-hint 2.4s ease-in-out infinite; }
+@keyframes sx-hint { 50% { color: rgba(230, 236, 245, .38); } }
+
+/* --- the card: matte back, art to the edges on the front, a hairline in the rarity colour --- */
+.sx-card {
+  --rim: #c9d2e0; --rim-on: .2; --dim: 1; --sheen: 50;
+  position: absolute; left: -110px; top: -158.5px; width: 220px; height: 317px;
+  transform-style: preserve-3d; cursor: grab; will-change: transform;
+  /* no filter here: a filter flattens 3D - the faces and the edge would collapse into one plane */
+}
+.sx-card.is-lit { --rim: var(--rc); }
+/* odhalena karta skinu: klik = detail (tazeni ji dal toci) */
+.sx-card.is-open { cursor: pointer; }
+.sc-face {
+  position: absolute; inset: 0; backface-visibility: hidden; -webkit-backface-visibility: hidden;
+  overflow: hidden; border-radius: 14px; filter: brightness(var(--dim));
+}
+.sc-back {
+  transform: translateZ(4px);
+  background:
+    radial-gradient(ellipse at 50% 38%, rgba(255,255,255,.06), transparent 60%),
+    repeating-linear-gradient(135deg, rgba(255,255,255,.018) 0 1px, transparent 1px 7px),
+    linear-gradient(165deg, #141a24, #090c12 70%);
+}
+.sc-front { transform: rotateY(180deg) translateZ(4px); background: #07090d; }
+.sc-mark {
+  position: absolute; left: 50%; top: 50%; width: 54px; height: 62px; margin: -31px 0 0 -27px;
+  clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
+  background: linear-gradient(160deg, rgba(255,255,255,.22), rgba(255,255,255,.04));
+}
+.sc-mark::after {
+  content: ''; position: absolute; inset: 2px; background: #0c1018;
+  clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%);
+}
+.sc-mark i {
+  position: absolute; left: 50%; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; z-index: 1;
+  transform: rotate(45deg); background: var(--rim); opacity: calc(.35 + var(--rim-on) * .65);
+  box-shadow: 0 0 calc(var(--rim-on) * 18px) var(--rim);
+}
+/* icons: their own colours, blurred, fill the card; the icon itself whole on top */
+.sc-bg {
+  position: absolute; inset: -20%; background-size: cover; background-position: center;
+  filter: blur(26px) saturate(1.5) brightness(.55); transform: scale(1.2);
+}
+.sc-art { position: absolute; inset: 0; background-repeat: no-repeat; background-size: cover; background-position: center 30%; }
+.sc-art.is-icon {
+  inset: 14% 16% 30% 16%; background-size: contain; background-position: center;
+  filter: drop-shadow(0 14px 18px rgba(0,0,0,.7));
+}
+.sc-art.sc-glyph { background: radial-gradient(circle at 50% 40%, color-mix(in srgb, var(--rc) 40%, transparent), transparent 55%); }
+.sc-shade {
+  position: absolute; inset: 0;
+  background: linear-gradient(180deg, rgba(0,0,0,.18) 0%, transparent 22%, transparent 52%, rgba(4,6,10,.92) 82%, #04060a 100%);
+}
+.sc-meta { position: absolute; left: 16px; right: 16px; bottom: 15px; text-align: left; }
+.sc-meta b {
+  display: block; font-size: 9.5px; font-weight: 700; letter-spacing: .22em; color: var(--rc);
+  text-shadow: 0 0 10px var(--rc);
+}
+.sc-meta span {
+  margin-top: 3px; font-size: 15px; font-weight: 600; line-height: 1.2; color: #f4f6fa;
+  /* long names wrap to a second line instead of losing their end */
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.sc-meta em { display: block; margin-top: 2px; font-style: normal; font-size: 11px; color: #8b95a5; }
+.sc-line {
+  position: absolute; inset: 0; border-radius: 14px; pointer-events: none;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--rim) calc(30% + var(--rim-on) * 70%), transparent),
+              inset 0 0 calc(var(--rim-on) * 26px) color-mix(in srgb, var(--rim) calc(var(--rim-on) * 60%), transparent);
+}
+/* glass: a soft light sweeping across as the card turns */
+.sc-sheen {
+  position: absolute; inset: 0; pointer-events: none; mix-blend-mode: screen;
+  background: linear-gradient(115deg, transparent calc(var(--sheen) * 1% - 25%), rgba(255,255,255,.16) calc(var(--sheen) * 1%), transparent calc(var(--sheen) * 1% + 25%));
+}
+.sc-edge {
+  position: absolute; left: 0; top: 0; height: 8px; transform-origin: 0 50%;
+  background: linear-gradient(180deg, #2a313d, #9aa3b2 50%, #2a313d);
+}
+/* the burst behind a card as it shows itself */
+.sc-flash {
+  position: absolute; left: 50%; top: 50%; width: 900px; height: 900px; margin: -450px 0 0 -450px;
+  transform: translateZ(-30px) scale(var(--fs, 0)); pointer-events: none; opacity: var(--fo, 0);
+  background:
+    radial-gradient(circle, #fff 0%, var(--rc) 9%, transparent 30%),
+    repeating-conic-gradient(from var(--fr, 0deg), var(--rc) 0deg 3deg, transparent 3deg 13deg);
+  -webkit-mask-image: radial-gradient(circle, #000 0%, rgba(0,0,0,.6) 22%, transparent 50%);
+          mask-image: radial-gradient(circle, #000 0%, rgba(0,0,0,.6) 22%, transparent 50%);
+  mix-blend-mode: screen;
+}
+
 /* --- the fast mode toggle --- */
 
 .fast-btn.is-on { border-color: var(--teal); color: var(--teal); }
 .sfx-btn.is-muted { opacity: .5; text-decoration: line-through; }
 
 /* --- respecting the system's reduce-motion setting --- */
+/* ...unless the user turned fast mode off themselves (html.motion-full, reel.js) */
 /* Motion in reel.js already shortens the timing; this is mostly about flashing. */
 @media (prefers-reduced-motion: reduce) {
-  .is-unveiled .rface { animation: none; opacity: 0; }
-  .is-unveiled .tile-item, .is-unveiled .flip-item { animation: none; opacity: 1; }
-  .reel-flash, .unlock-flash, .reel-scan { display: none; }
-  .reel-stage.is-hit, .cascade-stage.is-hit, .unlock-stage.phase-burst { animation: none; }
-  .fx-shards { display: none; }
-  .rr-flash, .rr-rays { display: none; }
-  .rr-stage.phase-implode, .rr-stage.phase-bloom.is-big { animation: none; }
-  .phase-portal .rr-portal img { animation: none; filter: saturate(.7); }
-  .flip.is-top .flip-in { animation: none; }
-  .reel-banner, .unlock-label.is-final { animation-duration: .2s; }
+  html:not(.motion-full) .is-unveiled .rface { animation: none; opacity: 0; }
+  html:not(.motion-full) .is-unveiled .tile-item,
+  html:not(.motion-full) .is-unveiled .flip-item { animation: none; opacity: 1; }
+  html:not(.motion-full) .reel-flash,
+  html:not(.motion-full) .unlock-flash,
+  html:not(.motion-full) .reel-scan { display: none; }
+  html:not(.motion-full) .reel-stage.is-hit,
+  html:not(.motion-full) .cascade-stage.is-hit,
+  html:not(.motion-full) .unlock-stage.phase-burst { animation: none; }
+  html:not(.motion-full) .fx-shards { display: none; }
+  html:not(.motion-full) .rr-flash,
+  html:not(.motion-full) .rr-rays { display: none; }
+  html:not(.motion-full) .rr-stage.phase-implode,
+  html:not(.motion-full) .rr-stage.phase-bloom.is-big { animation: none; }
+  html:not(.motion-full) .phase-portal .rr-portal img { animation: none; filter: saturate(.7); }
+  html:not(.motion-full) .flip.is-top .flip-in { animation: none; }
+  html:not(.motion-full) .flip { animation: none; }
+  html:not(.motion-full) .flip.is-open .flip-in,
+  html:not(.motion-full) .flip.is-rare.is-open .flip-in { animation: none; transform: none; }
+  html:not(.motion-full) .cine-floor { animation: floor-in .3s ease-out forwards; }
+  html:not(.motion-full) .phase-charge .unlock-spin,
+  html:not(.motion-full) .phase-open .unlock-spin { animation: none; }
+  html:not(.motion-full) .phase-charge .unlock-back { animation: none; }
+  html:not(.motion-full) .reel-banner,
+  html:not(.motion-full) .unlock-label.is-final { animation-duration: .2s; }
+  html:not(.motion-full) .ox-stage.is-hit,
+  html:not(.motion-full) .ox-stage.is-quake { animation: none; }
+  html:not(.motion-full) .ox-flash,
+  html:not(.motion-full) .ox-rays,
+  html:not(.motion-full) .sc-flash { display: none; }
+  html:not(.motion-full) .sx-hint.is-on { animation: none; }
+  html:not(.motion-full) .phase-charge .vx-shake,
+  html:not(.motion-full) .phase-charge .pk-pack,
+  html:not(.motion-full) .vx-turn { animation: none; }
+  html:not(.motion-full) .ox-card.has-aura .flip:not(.is-open) .flip-in { animation: none; box-shadow: 0 0 24px 4px var(--win); }
+  html:not(.motion-full) .ox-card .flip-back::after { animation: none; }
 }

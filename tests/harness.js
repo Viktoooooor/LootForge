@@ -117,7 +117,7 @@ function createEnv(options = {}) {
   // --- WebAudio ----------------------------------------------------------
 
   const param = () => ({
-    value: 0, setValueAtTime() {}, exponentialRampToValueAtTime() {}, setTargetAtTime() {},
+    value: 0, setValueAtTime() {}, exponentialRampToValueAtTime() {}, setTargetAtTime() {}, linearRampToValueAtTime() {},
   });
   const node = (extra) => Object.assign({ connect: (dest) => dest }, extra);
   global.AudioContext = function AudioContext() {
@@ -128,6 +128,9 @@ function createEnv(options = {}) {
       createBiquadFilter: () => node({ type: '', Q: param(), frequency: param() }),
       createBuffer: (ch, len) => ({ getChannelData: () => new Float32Array(len) }),
       createBufferSource: () => { env.sound.noise++; return node({ buffer: null, start() {}, stop() {} }); },
+      createConvolver: () => node({ buffer: null }),
+      createStereoPanner: () => node({ pan: param() }),
+      createDynamicsCompressor: () => node({ threshold: param(), knee: param(), ratio: param(), attack: param(), release: param() }),
     };
   };
 

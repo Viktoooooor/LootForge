@@ -53,7 +53,11 @@ const URL_BASE = `http://127.0.0.1:${PORT}`;
     const page = await fetch(URL_BASE + '/').then((r) => r.text());
     t.ok(/<title>LootForge<\/title>/.test(page), 'stranka appky');
     let stale = [];
-    for (const f of fs.readdirSync(path.join(ROOT, 'public'))) {
+    // with subfolders (public/shrine/) - the build packs them too
+    const files = fs.readdirSync(path.join(ROOT, 'public'), { recursive: true })
+      .map((f) => String(f).split(path.sep).join('/'))
+      .filter((f) => fs.statSync(path.join(ROOT, 'public', f)).isFile());
+    for (const f of files) {
       const res = await fetch(`${URL_BASE}/${f}`);
       const body = Buffer.from(await res.arrayBuffer());
       if (!res.ok) t.ok(false, `${f}: ${res.status}`);
