@@ -17,17 +17,13 @@ All notable changes to LootForge are listed here. The format follows
   and tabs (Chrome / Edge app mode, no extra download). It uses your default
   browser when that is Chrome, Edge, Brave or Vivaldi, otherwise Edge.
   `LOOTFORGE_WINDOW=0` opens a normal tab instead.
-- **Opening styles** to pick in Settings, with previews on the test chest:
-  *Shrine* (the big one: a scene rendered in Blender that you play with - fly
-  into a night shrine, spin the hovering chest with the mouse, click to charge
-  it up through the rarities until its veins and the floor blaze, click again
-  and the lid blows off; the cards rise with the camera while the shrine sinks
-  into the dark, and turn one by one, the rarest last),
-  *Vault* (a heavy 3D chest slams down, glows up through the rarities and blows
-  its lid off), *Warp* (a jump through hyperspace, the loot flies at you out of
-  the light), *Pack* (tear open a holo pack and flip every card yourself, rare
-  ones glow face down) and *Surprise me*. All of them build up with a rarity
-  climb that stops on the best drop.
+- **The Shrine**, the new default way to open chests: a scene rendered in
+  Blender that you play with - fly into a night shrine, spin the hovering chest
+  with the mouse, click to charge it up through the rarities until its veins and
+  the floor blaze, click again and the lid blows off; the cards rise with the
+  camera while the shrine sinks into the dark, and turn one by one, the rarest
+  last. Click a skin card to see its details. The reels stay as the second
+  style in Settings, with previews on the test chest.
 - **3D reveals**, all in plain CSS: the roulette runs on a real drum that winds
   back before it spins, a grid floor rushes along under the scene, the whole
   scene leans towards the mouse, cascade cards are dealt out of the depth and

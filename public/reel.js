@@ -652,7 +652,7 @@ globalThis.Reel = (function () {
       this.bell(NOTE(SPARKLE[Math.min(SPARKLE.length - 1, Math.round(p * 6))]), 0.14 + 0.25 * p, 0.018 + 0.025 * p, 0, { wet: 0.35, pan: (Math.random() - 0.5) * 0.6 });
     },
 
-    // --- the opening styles (vault, warp, pack, shrine) ---
+    // --- the openings (shrine) ---
 
     /** Something heavy hits the floor. */
     thud() {
@@ -671,11 +671,6 @@ globalThis.Reel = (function () {
       if (last) this.pad([NOTE(s - 24), NOTE(s - 17), NOTE(s - 12)], 2.4, 0.04, 0, { cutoff: 1500 });
     },
 
-    /** The held breath before the last step of a rare drop. */
-    heartbeat() {
-      this.kick(72, 36, 0.28, 0.42, 0, { wet: 0.15 });
-      this.kick(64, 34, 0.34, 0.34, 0.24, { wet: 0.15 });
-    },
 
     /** The big release: the landing chord on a sub drop, a blast and air that hangs in the hall. */
     burst(rarity) {
@@ -684,17 +679,6 @@ globalThis.Reel = (function () {
       this.noise(1.3, 0.24, 'lowpass', 6000, 140, 0, { wet: 0.4 });
       this.noise(1.6, 0.09, 'highpass', 1600, 9500, 0.05, { wet: 0.65, pan: [0.4, -0.4] });
     },
-
-    /** Foil tearing: a run of tiny crackles and a bright rip. */
-    tear() {
-      for (let i = 0; i < 9; i++) {
-        this.noise(0.03, 0.08 + Math.random() * 0.06, 'bandpass', 2400 + Math.random() * 3600, null, i * 0.028, { q: 3, wet: 0.1, pan: -0.4 + i * 0.1 });
-      }
-      this.noise(0.3, 0.12, 'highpass', 3000, 9000, 0.04, { attack: 0.05, wet: 0.25, pan: [-0.4, 0.5] });
-    },
-
-    /** The jump to hyperspace. */
-    warp(sec) { this.rrVortex(sec); },
 
     unlockBurst(rarity) {
       this.burst(rarity === 'DEFAULT' ? 'EPIC' : rarity);
@@ -1409,39 +1393,29 @@ globalThis.Reel = (function () {
   // ======================================================================
 
   /*
-   * The player picks how chests open (Settings, lootforge.revealStyle). Every
-   * style keeps the rules of the reels: the rarity shows first, the item only
-   * after it, Skip ends it at any moment and fast mode shortens it (Motion.t,
-   * CSS durations come in vars from here).
-   *
-   * Vault, Warp and Pack share the "rarity climb": the light steps up through
-   * the rarities and stops on the best one in the batch.
+   * The player picks how chests open (Settings, lootforge.revealStyle): the Shrine
+   * (the default) or the Reels. Both keep the same rules: the rarity shows first,
+   * the item only after it, Skip ends it at any moment and fast mode shortens it.
+   * Without WebGL2 or the shrine's files the Shrine falls back to the Reels.
+   * Rozhodnuti uzivatele: jen tyhle dva - Vault, Warp a Pack byly prumerne vedle svatyne.
    */
   const STYLES = [
     { id: 'shrine', name: 'Shrine', desc: 'The big one. Fly into a rendered 3D shrine, spin the chest, click to charge it up through the rarities and blow its lid off.' },
     { id: 'reels', name: 'Reels', desc: 'Spinning 3D drums. The classic.' },
-    { id: 'vault', name: 'Vault', desc: 'A heavy chest slams down, glows up through the rarities and blows its lid off.' },
-    { id: 'warp', name: 'Warp', desc: 'A jump through hyperspace. Your loot comes flying at you out of the light.' },
-    { id: 'pack', name: 'Pack', desc: 'Tear open a holo pack and flip every card yourself.' },
-    { id: 'random', name: 'Surprise me', desc: 'A different style every time.' },
   ];
 
   const Style = {
     get id() {
       let v = null;
       try { v = localStorage.getItem('lootforge.revealStyle'); } catch (_) { /* default */ }
-      return STYLES.some((s) => s.id === v) ? v : 'reels';
+      // nezname (i stare vault / warp / pack / random) = vychozi svatyne
+      return STYLES.some((s) => s.id === v) ? v : 'shrine';
     },
     set id(v) {
       if (STYLES.some((s) => s.id === v)) localStorage.setItem('lootforge.revealStyle', v);
     },
-    /** The style for this opening ("random" picks one of the real ones). */
-    pick() {
-      const id = this.id;
-      if (id !== 'random') return id;
-      const pool = STYLES.map((s) => s.id).filter((s) => s !== 'random');
-      return pool[Math.floor(Math.random() * pool.length)];
-    },
+    /** The style for this opening. */
+    pick() { return this.id; },
   };
 
   /** Opens chests in the chosen style. The reels pick their own mode by the count. */
@@ -1449,17 +1423,12 @@ globalThis.Reel = (function () {
     // through the public object, so the tests can see which one ran
     const s = style || Style.pick();
     if (s === 'shrine') return api.shrine(drops, filler, host);
-    if (s === 'vault') return api.vault(drops, host);
-    if (s === 'warp') return api.warp(drops, host);
-    if (s === 'pack') return api.pack(drops, host);
     if (drops.length === 1) return api.play(drops[0], filler, host);
     if (drops.length <= MAX_ROWS) return api.playMulti(drops, filler, host);
     return api.cascade(drops, host);
   }
 
   const bestOf = (drops) => drops.reduce((b, d) => (rank(d.rarity) > rank(b.rarity) ? d : b), drops[0]);
-  const CLIMB_LABEL = { ...RARITY_LABEL, DEFAULT: 'COMMON' };
-  const easeOutBack = (k) => { const c = 1.45; return 1 + (c + 1) * Math.pow(k - 1, 3) + c * Math.pow(k - 1, 2); };
 
   /** Polled like wait(): until `cond()` holds, Skip comes, or `ms` runs out. */
   function waitUntil(cond, ms) {
@@ -1489,310 +1458,7 @@ globalThis.Reel = (function () {
     }
   }
 
-  const stageSize = (stage) => {
-    const vp = viewport();
-    return { W: stage.clientWidth || vp.w, H: stage.clientHeight || Math.min(vp.h * 0.68, 600) };
-  };
-
-  /** The big tier label of the climb. */
-  function setTier(el, text, final) {
-    el.textContent = text;
-    el.classList.toggle('is-final', !!final);
-    retrigger(el, 'is-slam');
-  }
-
-  /**
-   * The rarity climb. --glow and --win follow it, `onStep(i, top, last)` lets
-   * the style shake its chest or speed up its stars. Before the last step of a
-   * rare drop the scene holds its breath.
-   */
-  async function climb(stage, tier, best, onStep) {
-    const top = rank(best);
-    for (let i = 0; i <= top; i++) {
-      const r = RARITY_RANK[i];
-      const last = i === top;
-      if (last && top >= 2 && !skipRequested) {
-        stage.classList.add('is-breath');
-        Sfx.heartbeat();
-        await wait(Motion.t(420 + top * 80));
-        stage.classList.remove('is-breath');
-      }
-      const colour = i === 0 ? 'var(--gold)' : rarityVar(r);
-      stage.style.setProperty('--glow', colour);
-      stage.style.setProperty('--win', colour);
-      setTier(tier, CLIMB_LABEL[r] || r, last);
-      Sfx.climb(i, last);
-      if (onStep) onStep(i, top, last);
-      await wait(Motion.t(last ? 420 : 240 + i * 70));
-    }
-  }
-
-  // --- the cards the styles deal out ---
-
-  function cardInnerHtml(d) {
-    return `<div class="flip-in">
-      <div class="flip-back"><span class="flip-hex"></span></div>
-      <div class="flip-front">
-        <div class="flip-item">
-          ${d.img ? `<img src="${esc(d.img)}" alt="" onerror="this.style.display='none'">` : ''}
-          <span class="flip-name">${esc(d.name)}${d.count > 1 ? ` &times;${d.count}` : ''}</span>
-        </div>
-        ${rarityFaceHtml(d.rarity)}
-      </div>
-    </div>`;
-  }
-
-  /**
-   * Where the cards land: one big card, a row, or a few rows. Every row is a
-   * slight arc - the outer cards drop a little, lean outwards and turn
-   * towards the middle, so the spread has depth.
-   */
-  function cardLayout(n, W, H) {
-    if (n === 1) {
-      const cw = Math.min(W * 0.5, 640, H * 0.66 * 16 / 9);
-      return { cw, pos: [{ x: 0, y: -H * 0.03, z: 0, rz: 0, ry: 0 }] };
-    }
-    const gap = 18;
-    const cols = Math.min(8, n <= 5 ? n : Math.ceil(Math.sqrt(n * 2.2)));
-    const rows = Math.ceil(n / cols);
-    let cw = Math.min((W * 0.9 - (cols - 1) * gap) / cols, n <= 5 ? 300 : 230);
-    cw = Math.max(70, Math.min(cw, ((H * 0.84 - (rows - 1) * gap) / rows) * 16 / 9));
-    const ch = cw * 9 / 16;
-    const pos = [];
-    for (let i = 0; i < n; i++) {
-      const r = Math.floor(i / cols);
-      const inRow = r === rows - 1 ? n - r * cols : cols;
-      const c = i - r * cols;
-      const u = inRow > 1 ? (c - (inRow - 1) / 2) / ((inRow - 1) / 2) : 0;   // -1 .. 1 across the row
-      pos.push({
-        x: (c - (inRow - 1) / 2) * (cw + gap),
-        y: (r - (rows - 1) / 2) * (ch + gap) + u * u * ch * 0.16,
-        z: -Math.abs(u) * 40,
-        rz: u * 4,
-        ry: -u * 12,
-      });
-    }
-    return { cw, pos };
-  }
-
-  function placeCard(el, p) {
-    el.style.transform = `translate3d(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px, ${p.z.toFixed(1)}px) `
-      + `rotateX(${p.rx.toFixed(1)}deg) rotateY(${p.ry.toFixed(1)}deg) rotateZ(${p.rz.toFixed(1)}deg) scale(${p.s.toFixed(3)})`;
-    el.style.opacity = String(p.o);
-  }
-
-  function buildCards(drops, stage, cw) {
-    const solo = drops.length === 1;
-    return drops.map((d, i) => {
-      const r = d.rarity || 'DEFAULT';
-      const el = makeEl(`ox-card rare-${r}${solo ? ' is-solo' : ''}`);
-      el.style.setProperty('--cw', `${Math.round(cw)}px`);
-      el.style.setProperty('--win', rarityVar(r));
-      el.style.zIndex = String(10 + i);
-      el.style.opacity = '0';
-      const flip = makeEl(`flip is-free rare-${r}${d.icon ? ' is-icon' : ''}`, cardInnerHtml(d));
-      flip.style.setProperty('--win', rarityVar(r));
-      el.appendChild(flip);
-      stage.appendChild(el);
-      return { el, flip, drop: d, solo };
-    });
-  }
-
-  /**
-   * Flies the cards from `from` to their places. `arc` throws them up and over
-   * (out of the chest, the pack), `depth` brings them at the viewer out of the
-   * distance (the warp). They land with a small overshoot.
-   */
-  function flyCards(cards, layout, from, ms, kind) {
-    const n = cards.length;
-    const spread = Math.min(Motion.t(55) * n, Motion.t(520));
-    const per = Math.max(ms - spread, ms * 0.5);
-    cards.forEach((c, i) => {
-      c.delay = n > 1 ? (spread * i) / (n - 1) : 0;
-      c.to = layout.pos[i];
-      c.spin = (Math.random() - 0.5) * (kind === 'depth' ? 540 : 900);
-    });
-    if (n) Sfx.whoosh();
-    return tween(ms, (t) => {
-      const now = t * ms;
-      for (const c of cards) {
-        const k = t >= 1 ? 1 : clamp((now - c.delay) / per, 0, 1);
-        const e = easeOutBack(k);
-        const to = c.to;
-        let y = from.y + (to.y - from.y) * e;
-        if (kind === 'arc') y -= Math.sin(Math.PI * k) * 240;
-        placeCard(c.el, {
-          x: from.x + (to.x - from.x) * e,
-          y,
-          z: from.z + (to.z - from.z) * e,
-          rx: (1 - k) * (kind === 'depth' ? 40 : 75),
-          ry: to.ry * k,
-          rz: c.spin * (1 - k) + to.rz * k,
-          s: 0.18 + 0.82 * Math.min(1, k * 1.25),
-          o: k > 0 ? Math.min(1, k * 4) : 0,
-        });
-      }
-    });
-  }
-
-  function flipCard(c) {
-    if (c.open) return;
-    c.open = true;
-    c.el.classList.remove('has-aura');
-    c.flip.classList.add('is-open');
-    const r = rank(c.drop.rarity);
-    Sfx.flip(r);
-    if (r >= 1) {
-      c.flip.classList.add('is-rare');
-      Sfx.land(c.drop.rarity, 0.35);
-    }
-  }
-
-  function unveilCard(c, art) {
-    if (c.unveiled) return;
-    if (!c.open) flipCard(c);
-    c.unveiled = true;
-    c.flip.classList.add('is-unveiled');
-    const r = rank(c.drop.rarity);
-    Sfx.unveil(r);
-    if (r >= 1) shards(c.el, c.drop.rarity, 10 + r * 3, 90 + (c.solo ? 140 : 0));
-    // one big card gets the full artwork instead of the square crop
-    if (c.solo && art) showArt(c.flip.querySelector('.flip-item img'), art);
-  }
-
-  /** The best card floats out and the scene takes the hit. */
-  function crown(cards, stage, best) {
-    const top = cards.find((c) => c.drop === best);
-    if (!top) return;
-    top.flip.classList.add('is-top');
-    top.el.style.zIndex = '60';
-    hit(stage, best.rarity);
-    shards(top.el, best.rarity || 'DEFAULT', 22 + rank(best.rarity) * 4, 160 + (top.solo ? 160 : 0));
-    Sfx.land(best.rarity || 'DEFAULT', 1);
-  }
-
-  /** Face down -> the rarity -> the item: common ones in one wave, rare ones one by one. */
-  async function revealCards(cards, stage, best, art) {
-    const n = cards.length;
-    const step = Motion.t(n > 20 ? 55 : n > 12 ? 85 : 130);
-    await wait(skipRequested ? 0 : Motion.t(160));
-    for (const c of cards) {
-      flipCard(c);
-      await wait(skipRequested ? 0 : (rank(c.drop.rarity) >= 1 ? step + Motion.t(150) : step));
-    }
-    await wait(skipRequested ? 0 : Motion.t(n === 1 ? 650 : 480));
-
-    const commons = cards.filter((c) => rank(c.drop.rarity) === 0);
-    const rares = cards.filter((c) => rank(c.drop.rarity) >= 1)
-      .sort((a, b) => rank(a.drop.rarity) - rank(b.drop.rarity));
-    if (commons.length) {
-      commons.forEach((c, i) => c.flip.style.setProperty('--ud', `${Math.min(i * 45, 700)}ms`));
-      commons.forEach((c) => unveilCard(c, art));
-      await wait(skipRequested ? 0 : Motion.t(420 + Math.min(commons.length * 45, 700)));
-    }
-    for (const c of rares) {
-      unveilCard(c, art);
-      await wait(skipRequested ? 0 : Motion.t(440 + rank(c.drop.rarity) * 60));
-    }
-    crown(cards, stage, best);
-    await wait(skipRequested ? 60 : Motion.t(800));
-  }
-
-  // --- VAULT ---------------------------------------------------------------
-
-  /*
-   * The chest is a real CSS box: five faces and a lid of six, hinged on its
-   * back edge. It falls, lands with a quake, rattles harder with every step of
-   * the climb while light leaks out of the seams, and the lid blows off.
-   */
-  const VAULT_HTML = `
-    <div class="cine-glow"></div>
-    <div class="cine-floor"></div>
-    <div class="ox-rays"></div>
-    <div class="vx-beam"></div>
-    <div class="vx-shadow"></div>
-    <div class="vx-drop"><div class="vx-shake"><div class="vx-turn"><div class="vx-chest">
-      <div class="vx-face vx-front"><i class="vx-emblem"></i></div>
-      <div class="vx-face vx-back"></div>
-      <div class="vx-face vx-left"></div>
-      <div class="vx-face vx-right"></div>
-      <div class="vx-face vx-bottom"></div>
-      <div class="vx-core"></div>
-      <div class="vx-lid">
-        <div class="vx-face vx-lf"></div>
-        <div class="vx-face vx-lb"></div>
-        <div class="vx-face vx-ll"></div>
-        <div class="vx-face vx-lr"></div>
-        <div class="vx-face vx-lt"><i class="vx-emblem"></i></div>
-        <div class="vx-face vx-lu"></div>
-      </div>
-    </div></div></div></div>
-    <div class="ox-vignette"></div>
-    <div class="ox-shock"></div>
-    <div class="ox-flash"></div>`;
-
-  function vault(drops, host) {
-    skipRequested = false;
-    const best = bestOf(drops);
-    const art = drops.length === 1 ? preloadArt(drops[0]) : null;
-
-    const stage = makeEl('ox-stage vx-stage', VAULT_HTML);
-    stage.style.setProperty('--win', 'var(--gold)');
-    stage.style.setProperty('--glow', 'var(--gold)');
-    stage.style.setProperty('--leak', '0');
-    stage.style.setProperty('--shake', '0');
-    stage.style.setProperty('--t-drop', `${Motion.t(560)}ms`);
-    stage.style.setProperty('--t-lid', `${Motion.t(700)}ms`);
-    const tier = makeEl('ox-tier');
-    stage.appendChild(tier);
-
-    host.innerHTML = '';
-    host.appendChild(stage);
-    attachTilt(host);
-    const chest = stage.querySelector('.vx-chest');
-
-    return (async () => {
-      // --- 1) the drop ---
-      stage.classList.add('phase-drop');
-      Sfx.whoosh();
-      await wait(Motion.t(560));
-      Sfx.thud();
-      shards(stage, 'GOLD', 18, 240);
-      hit(stage, 'DEFAULT');
-      await wait(skipRequested ? 0 : Motion.t(480));
-
-      // --- 2) the climb: light leaks out of the seams, the chest fights its lock ---
-      stage.classList.remove('phase-drop');
-      stage.classList.add('phase-charge');
-      await climb(stage, tier, best.rarity, (i, top) => {
-        stage.style.setProperty('--leak', (0.25 + 0.75 * (i + 1) / (top + 1)).toFixed(2));
-        stage.style.setProperty('--shake', (1 + i * 0.9).toFixed(1));
-        retrigger(chest, 'is-jolt');
-      });
-
-      // --- 3) the lid blows off ---
-      stage.classList.remove('phase-charge');
-      stage.classList.add('phase-burst');
-      stage.style.setProperty('--leak', '1');
-      Sfx.burst(best.rarity || 'DEFAULT');
-      shards(stage, best.rarity || 'DEFAULT', 28 + rank(best.rarity) * 8, 340);
-      hit(stage, best.rarity);
-      await wait(skipRequested ? 0 : Motion.t(700));
-
-      // --- 4) the cards fly out of it ---
-      stage.classList.add('phase-cards');
-      const { W, H } = stageSize(stage);
-      const layout = cardLayout(drops.length, W, H);
-      const cards = buildCards(drops, stage, layout.cw);
-      await flyCards(cards, layout, { x: 0, y: H * 0.1 - 60, z: 0 }, Motion.t(950), 'arc');
-
-      // --- 5) rarity first, then the items ---
-      await revealCards(cards, stage, best, art);
-    })();
-  }
-
-  // --- WARP ----------------------------------------------------------------
-
+  // the colours for the canvases (the shrine, the forge)
   const RARITY_RGB = {
     GOLD: [200, 170, 110], DEFAULT: [122, 139, 156], EPIC: [25, 201, 220], LEGENDARY: [232, 50, 58],
     MYTHIC: [214, 42, 208], ULTIMATE: [240, 138, 20], TRANSCENDENT: [183, 155, 224], EXALTED: [212, 198, 90],
@@ -1806,296 +1472,6 @@ globalThis.Reel = (function () {
       if (m) return [0, 2, 4].map((k) => parseInt(m[1].slice(k, k + 2), 16));
     } catch (_) { /* the table below */ }
     return (RARITY_RGB[rarity] || RARITY_RGB.GOLD).slice();
-  }
-
-  /**
-   * Hyperspace on a canvas: stars stream past as streaks (their length is the
-   * speed) and rings of the climb's colour rush through the tunnel. The loop
-   * ends a few seconds after `done`, or when the scene leaves the page.
-   */
-  function starfield(canvas, stage) {
-    const f = {
-      speed: 0.04, color: RARITY_RGB.GOLD.slice(), rings: [], done: false,
-      ring() { this.rings.push({ z: 1, color: this.color.slice() }); },
-    };
-    const ctx = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
-    if (!ctx) return f;   // tests without a canvas - the scene works without the stars
-
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    let W = 0;
-    let H = 0;
-    const resize = () => {
-      W = canvas.clientWidth || 900;
-      H = canvas.clientHeight || 520;
-      canvas.width = Math.round(W * dpr);
-      canvas.height = Math.round(H * dpr);
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    };
-    resize();
-    const spawn = (z) => ({ x: Math.random() * 2 - 1, y: Math.random() * 2 - 1, z, pz: z });
-    const stars = Array.from({ length: 560 }, () => spawn(0.05 + Math.random() * 0.95));
-    const t0 = performance.now();
-    let last = t0;
-    let doneAt = 0;
-    let lastRing = 0;
-
-    (function frame(now) {
-      if (stage.isConnected === false) return;
-      if (f.done && !doneAt) doneAt = now;
-      if ((doneAt && now - doneAt > 5000) || now - t0 > 90000) return;
-      if (canvas.clientWidth && Math.abs(canvas.clientWidth - W) > 2) resize();
-      const dt = Math.min(50, now - last) / 16.7;
-      last = now;
-      const cx = W / 2;
-      const cy = H / 2;
-      const v = f.speed * 0.011 * dt;
-
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.fillStyle = `rgba(2, 4, 9, ${f.speed > 1 ? 0.24 : 0.42})`;
-      ctx.fillRect(0, 0, W, H);
-      ctx.globalCompositeOperation = 'lighter';
-
-      const [r, g, b] = f.color;
-      for (const s of stars) {
-        s.pz = s.z;
-        s.z -= v;
-        if (s.z <= 0.012) { Object.assign(s, spawn(1)); continue; }
-        const x1 = cx + (s.x / s.pz) * W * 0.5;
-        const y1 = cy + (s.y / s.pz) * H * 0.5;
-        const x2 = cx + (s.x / s.z) * W * 0.5;
-        const y2 = cy + (s.y / s.z) * H * 0.5;
-        if (x2 < -50 || x2 > W + 50 || y2 < -50 || y2 > H + 50) continue;
-        const near = 1 - s.z;
-        // near stars burn white, far ones carry the colour of the climb
-        const w = Math.min(1, near * 1.2);
-        ctx.strokeStyle = `rgba(${Math.round(r + (255 - r) * w)}, ${Math.round(g + (255 - g) * w)}, ${Math.round(b + (255 - b) * w)}, ${Math.min(1, 0.15 + near)})`;
-        ctx.lineWidth = 0.4 + near * 2.4;
-        ctx.beginPath();
-        ctx.moveTo(x1, y1);
-        ctx.lineTo(x2 + 0.01, y2 + 0.01);
-        ctx.stroke();
-      }
-
-      // the tunnel: rings of light, more of them the faster we go
-      if (f.speed > 0.5 && now - lastRing > 300 / f.speed) { lastRing = now; f.ring(); }
-      const base = Math.min(W, H) * 0.09;
-      f.rings = f.rings.filter((ring) => {
-        ring.z -= v * 1.25;
-        if (ring.z <= 0.03) return false;
-        const rad = base / ring.z;
-        if (rad > Math.max(W, H) * 1.2) return false;
-        const a = Math.min(1, (1 - ring.z) * 1.4);
-        ctx.strokeStyle = `rgba(${ring.color[0]}, ${ring.color[1]}, ${ring.color[2]}, ${(a * 0.85).toFixed(3)})`;
-        ctx.lineWidth = 1 + (1 - ring.z) * 16;
-        ctx.beginPath();
-        ctx.ellipse(cx, cy, rad * 1.25, rad, 0, 0, Math.PI * 2);
-        ctx.stroke();
-        return true;
-      });
-      requestAnimationFrame(frame);
-    })(t0);
-    return f;
-  }
-
-  function warp(drops, host) {
-    skipRequested = false;
-    const best = bestOf(drops);
-    const art = drops.length === 1 ? preloadArt(drops[0]) : null;
-
-    const stage = makeEl('ox-stage wp-stage', `
-      <canvas class="wp-canvas"></canvas>
-      <div class="wp-core"></div>
-      <div class="ox-rays"></div>
-      <div class="ox-vignette"></div>
-      <div class="ox-shock"></div>
-      <div class="ox-flash"></div>`);
-    stage.style.setProperty('--win', 'var(--gold)');
-    stage.style.setProperty('--glow', 'var(--gold)');
-    stage.style.setProperty('--speed', '0');
-    const tier = makeEl('ox-tier');
-    stage.appendChild(tier);
-
-    host.innerHTML = '';
-    host.appendChild(stage);
-    attachTilt(host);
-    const field = starfield(stage.querySelector('.wp-canvas'), stage);
-
-    return (async () => {
-      try {
-        // --- 1) ignition: the stars start to drift ---
-        stage.classList.add('phase-ignite');
-        Sfx.chargeUp(Motion.t(800) / 1000);
-        await tween(Motion.t(800), (t) => { field.speed = 0.05 + 0.4 * t * t; });
-
-        // --- 2) the jump: every step of the climb pushes harder ---
-        stage.classList.remove('phase-ignite');
-        stage.classList.add('phase-jump');
-        const top = rank(best.rarity);
-        Sfx.warp(Motion.t(1400 + top * 520) / 1000);
-        await climb(stage, tier, best.rarity, (i, n, last) => {
-          field.color = rgbOf(i === 0 ? 'GOLD' : RARITY_RANK[i]);
-          field.ring();
-          field.speed = 0.8 + i * 0.45 + (last ? 0.9 : 0);
-          stage.style.setProperty('--speed', Math.min(1, (i + 1) / 5).toFixed(2));
-          retrigger(stage, 'is-pulse');
-        });
-
-        // --- 3) out of the warp: a last surge, a flash, and silence ---
-        stage.classList.remove('phase-jump');
-        stage.classList.add('phase-exit');
-        field.speed = 4;
-        await wait(skipRequested ? 0 : Motion.t(260));
-        // out of the warp: the tunnel is gone (at this speed its rings would freeze mid-screen)
-        field.rings.length = 0;
-        field.speed = 0.03;
-        Sfx.burst(best.rarity || 'DEFAULT');
-        shards(stage, best.rarity || 'DEFAULT', 26 + top * 8, 360);
-        hit(stage, best.rarity);
-        await wait(skipRequested ? 0 : Motion.t(420));
-
-        // --- 4) the loot comes at you out of the depth ---
-        stage.classList.add('phase-cards');
-        const { W, H } = stageSize(stage);
-        const layout = cardLayout(drops.length, W, H);
-        const cards = buildCards(drops, stage, layout.cw);
-        await flyCards(cards, layout, { x: 0, y: 0, z: -2600 }, Motion.t(1000), 'depth');
-
-        await revealCards(cards, stage, best, art);
-      } finally {
-        field.done = true;
-      }
-    })();
-  }
-
-  // --- PACK ----------------------------------------------------------------
-
-  /*
-   * Interactive: the pack follows the mouse, a click tears it open and the
-   * cards are flipped by hand. Rare cards glow in their colour while still
-   * face down - the rarity first, again. Nobody has to click: the pack tears
-   * itself and the cards turn on their own after a while, and Skip or
-   * "Reveal all" turn everything at once.
-   */
-  function pack(drops, host) {
-    skipRequested = false;
-    const best = bestOf(drops);
-    const art = drops.length === 1 ? preloadArt(drops[0]) : null;
-    const n = drops.length;
-
-    const stage = makeEl('ox-stage pk-stage', `
-      <div class="cine-glow"></div>
-      <div class="cine-floor"></div>
-      <div class="ox-rays"></div>
-      <div class="pk-pack">
-        <div class="pk-tilt">
-          <div class="pk-body">
-            <div class="pk-foil"></div>
-            <div class="pk-logo"><i class="pk-gem"></i><b>LOOT</b><span>${n} ${n === 1 ? 'item' : 'items'}</span></div>
-          </div>
-          <div class="pk-strip"></div>
-          <div class="pk-light"></div>
-        </div>
-      </div>
-      <div class="ox-vignette"></div>
-      <div class="ox-shock"></div>
-      <div class="ox-flash"></div>
-      <div class="pk-hint">Click the pack to tear it open</div>`);
-    stage.style.setProperty('--win', 'var(--gold)');
-    stage.style.setProperty('--glow', 'var(--gold)');
-    stage.style.setProperty('--leak', '0');
-    stage.style.setProperty('--shake', '0');
-    const tier = makeEl('ox-tier');
-    stage.appendChild(tier);
-    const allBtn = document.createElement('button');
-    allBtn.className = 'ghost-btn pk-all';
-    allBtn.textContent = 'Reveal all';
-    allBtn.hidden = true;
-    stage.appendChild(allBtn);
-
-    host.innerHTML = '';
-    host.appendChild(stage);
-
-    const packEl = stage.querySelector('.pk-pack');
-    const hint = stage.querySelector('.pk-hint');
-    let torn = false;
-    let revealAll = false;
-    let lastTouch = performance.now();
-    packEl.addEventListener('click', () => { torn = true; });
-    allBtn.addEventListener('click', () => { revealAll = true; });
-    // the foil and the tilt follow the mouse
-    stage.addEventListener('pointermove', (e) => {
-      const r = typeof stage.getBoundingClientRect === 'function' ? stage.getBoundingClientRect() : null;
-      if (!r || !r.width) return;
-      stage.style.setProperty('--mx', clamp((e.clientX - r.left) / r.width, 0, 1).toFixed(3));
-      stage.style.setProperty('--my', clamp((e.clientY - r.top) / r.height, 0, 1).toFixed(3));
-    });
-
-    return (async () => {
-      // --- 1) the pack floats and waits for the click ---
-      stage.classList.add('phase-float');
-      Sfx.chargeUp(Motion.t(500) / 1000);
-      await waitUntil(() => torn, Motion.t(4500));
-
-      // --- 2) the climb: the pack bulges, light leaks out of the top seam ---
-      stage.classList.remove('phase-float');
-      stage.classList.add('phase-charge');
-      hint.textContent = '';
-      await climb(stage, tier, best.rarity, (i, top) => {
-        stage.style.setProperty('--leak', (0.25 + 0.75 * (i + 1) / (top + 1)).toFixed(2));
-        stage.style.setProperty('--shake', (1 + i * 0.8).toFixed(1));
-        retrigger(packEl, 'is-jolt');
-      });
-
-      // --- 3) the tear ---
-      stage.classList.remove('phase-charge');
-      stage.classList.add('phase-tear');
-      Sfx.tear();
-      Sfx.burst(best.rarity || 'DEFAULT');
-      shards(stage, best.rarity || 'DEFAULT', 24 + rank(best.rarity) * 8, 320);
-      hit(stage, best.rarity);
-      await wait(skipRequested ? 0 : Motion.t(620));
-
-      // --- 4) the cards slide out and spread ---
-      stage.classList.add('phase-cards');
-      const { W, H } = stageSize(stage);
-      const layout = cardLayout(n, W, H);
-      const cards = buildCards(drops, stage, layout.cw);
-      cards.forEach((c) => { if (rank(c.drop.rarity) >= 1) c.el.classList.add('has-aura'); });
-      await flyCards(cards, layout, { x: 0, y: -H * 0.08, z: 0 }, Motion.t(900), 'arc');
-
-      // --- 5) flip them yourself ---
-      const turn = async (c) => {
-        lastTouch = performance.now();
-        if (c.busy || c.unveiled) return;
-        c.busy = true;
-        flipCard(c);
-        await wait(skipRequested ? 0 : Motion.t(rank(c.drop.rarity) >= 1 ? 560 : 280));
-        unveilCard(c, art);
-      };
-      cards.forEach((c) => c.el.addEventListener('click', () => { turn(c); }));
-      hint.textContent = n === 1 ? 'Click the card' : 'Click the cards to flip them';
-      allBtn.hidden = n < 2;
-      stage.classList.add('is-picking');
-      lastTouch = performance.now();   // the patience counts from here, not from the tear
-      await waitUntil(() => revealAll || cards.every((c) => c.unveiled)
-        || performance.now() - lastTouch > Motion.t(9000), Infinity);
-
-      // whatever is left turns on its own - the rarest last
-      stage.classList.remove('is-picking');
-      allBtn.hidden = true;
-      hint.textContent = '';
-      const left = cards.filter((c) => !c.unveiled)
-        .sort((a, b) => rank(a.drop.rarity) - rank(b.drop.rarity));
-      for (const c of left) {
-        flipCard(c);
-        await wait(skipRequested ? 0 : Motion.t(rank(c.drop.rarity) >= 1 ? 420 : 110));
-        unveilCard(c, art);
-        await wait(skipRequested ? 0 : Motion.t(rank(c.drop.rarity) >= 1 ? 380 : 60));
-      }
-      await waitUntil(() => cards.every((c) => c.unveiled), Motion.t(1500));
-      crown(cards, stage, best);
-      await wait(skipRequested ? 60 : Motion.t(800));
-    })();
   }
 
   // --- SHRINE: a pre-rendered Blender scene you play with ----------------------
@@ -2777,7 +2153,6 @@ globalThis.Reel = (function () {
           hit(stage, best.rarity);
         }
         await waitUntil(() => fv.currentTime >= meta.finale.launch - 0.02 || fv.ended, 3000);
-        stage.classList.add('phase-cards');
         await shrineCards(drops, best, stage, world, sunEl, trails, tctx, meta, fv);
       } finally {
         cleanup();
@@ -3257,6 +2632,6 @@ globalThis.Reel = (function () {
       set enabled(v) { try { localStorage.setItem('lootforge.backdrop', v ? '1' : '0'); } catch (_) {} },
     };
   })();
-  const api = { play, playMulti, cascade, unlock, reroll, open, shrine, vault, warp, pack, STYLES, Style, skip, key: keyDown, bannerHtml, rarityFaceHtml, GEM, rank, Sfx, Motion, Backdrop, MAX_ROWS, fullArtUrl };
+  const api = { play, playMulti, cascade, unlock, reroll, open, shrine, STYLES, Style, skip, key: keyDown, bannerHtml, rarityFaceHtml, GEM, rank, Sfx, Motion, Backdrop, MAX_ROWS, fullArtUrl };
   return api;
 })();

@@ -233,96 +233,6 @@ const timed = async (fn) => { const t0 = Date.now(); await fn(); return Date.now
   env.mem['lootforge.fast'] = '0';
   t.ok(Reel.Motion.fast === false, 'volba uzivatele ma prednost pred systemem');
 
-  // -------------------------------------------------- the opening styles
-  t.section('styly otevirani: vault, warp, pack');
-  const cardsOf = (stage) => kids(stage, 'ox-card');
-  const flipOf = (card) => card.children[0];
-  for (const [name, fn, expectPhases] of [
-    ['vault', (d, h) => Reel.vault(d, h), 'drop,charge,burst,cards'],
-    ['warp', (d, h) => Reel.warp(d, h), 'ignite,jump,exit,cards'],
-  ]) {
-    env.mem['lootforge.fast'] = '0';   // an earlier section turned on the system's reduced motion
-    host = env.el();
-    env.log.length = 0;
-    const drops = [drop('A'), drop('B', 'EPIC'), drop('C', 'MYTHIC')];
-    let early = null;
-    const run = fn(drops, host);
-    const st = host.children[0];
-    let watching = true;
-    (function watch() {
-      if (!watching) return;
-      // until the climb starts the glow must stay gold
-      if (!st.classList.contains('phase-charge') && !st.classList.contains('phase-jump')
-        && !st.classList.contains('phase-burst') && !st.classList.contains('phase-exit')
-        && !st.classList.contains('phase-cards')) early = st._vars['--win'];
-      setTimeout(watch, 20);
-    })();
-    const took = await timed(() => run);
-    watching = false;
-    t.ok(phases('phase-').join(',') === expectPhases, `${name}: faze ${phases('phase-').join(' > ')}`);
-    t.ok(early === 'var(--gold)', `${name}: pred stoupanim se rarita neprozradi (${early})`);
-    t.ok(/mythic/.test(st._vars['--glow']), `${name}: stoupani skonci na nejlepsi rarite`);
-    const cs = cardsOf(st);
-    t.ok(cs.length === 3 && cs.every((c) => flipOf(c).classList.contains('is-open') && flipOf(c).classList.contains('is-unveiled')),
-      `${name}: tri karty, vsechny otocene a odkryte`);
-    t.ok(cs.every((c) => /class="rface /.test(flipOf(c).innerHTML) && /class="flip-item"/.test(flipOf(c).innerHTML)), `${name}: nejdriv rarita, pod ni predmet`);
-    t.ok(cs.filter((c) => flipOf(c).classList.contains('is-top')).length === 1, `${name}: prave jeden vyzdvizeny kus`);
-    t.ok(cs.every((c) => /translate3d\(/.test(c.style.transform)), `${name}: karty leti v prostoru`);
-    t.ok(took > 4000 && took < 12000, `${name}: plna delka ${took} ms`);
-    const unveilAt = env.log.indexOf('+is-unveiled');
-    const climbAt = env.log.lastIndexOf('+is-slam');
-    t.ok(climbAt > -1 && unveilAt > climbAt, `${name}: predmet az po vrcholu stoupani`);
-  }
-
-  // the climb steps through every rarity up to the best one
-  host = env.el();
-  env.mem['lootforge.fast'] = '1';
-  env.log.length = 0;
-  await Reel.vault([drop('X', 'ULTIMATE')], host);
-  const tierEl = kids(host.children[0], 'ox-tier')[0];
-  t.ok(tierEl.textContent === 'ULTIMATE' && env.log.filter((x) => x === '+is-slam').length === 5,
-    `stoupani: COMMON > EPIC > LEGENDARY > MYTHIC > ULTIMATE (${env.log.filter((x) => x === '+is-slam').length} kroku)`);
-  t.ok(env.log.includes('+is-breath') && env.log.includes('+is-quake'), 'vzacny drop: zatajeny dech pred poslednim krokem a velky otres');
-  host = env.el();
-  env.log.length = 0;
-  await Reel.vault([drop('Y')], host);
-  t.ok(!env.log.includes('+is-breath') && !env.log.includes('+is-quake'), 'bezny drop: bez dramatu navic');
-
-  // pack: nobody clicks - it tears itself and turns the cards on its own
-  host = env.el();
-  env.log.length = 0;
-  const packDrops = [drop('P1'), drop('P2', 'LEGENDARY'), drop('P3')];
-  const packTook = await timed(() => Reel.pack(packDrops, host));
-  const pst = host.children[0];
-  t.ok(phases('phase-').join(',') === 'float,charge,tear,cards', `pack: faze ${phases('phase-').join(' > ')}`);
-  t.ok(cardsOf(pst).every((c) => flipOf(c).classList.contains('is-unveiled')), 'pack: bez klikani se karty otoci samy');
-  t.ok(env.log.filter((x) => x === '+has-aura').length === 1, 'pack: vzacna karta zari uz rubem nahoru (jen ta)');
-  t.ok(packTook < 9000, `pack: rychle a bez klikani ${packTook} ms`);
-
-  t.section('styly: skip a rychly rezim');
-  env.mem['lootforge.fast'] = '0';
-  for (const [name, fn] of [
-    ['vault', () => Reel.vault(many.slice(0, 5), env.el())],
-    ['warp', () => Reel.warp(many, env.el())],
-    ['pack', () => Reel.pack(many, env.el())],
-  ]) {
-    const p = fn();
-    await sleep(300);
-    Reel.skip();
-    const t0 = Date.now();
-    await p;
-    const after = Date.now() - t0;
-    t.ok(after < 700, `${name}: skip dojede za ${after} ms`);
-  }
-  env.mem['lootforge.fast'] = '1';
-  for (const [name, fn, limit] of [
-    ['vault', () => Reel.vault([drop('F', 'MYTHIC')], env.el()), 3600],
-    ['warp', () => Reel.warp(many.slice(0, 5), env.el()), 4200],
-  ]) {
-    const took = await timed(fn);
-    t.ok(took < limit, `rychle ${name}: ${took} ms (limit ${limit})`);
-  }
-
   t.section('shrine: predrenderovane video');
   // the harness has no WebGL2: the shrine must fall back to the reels, quickly
   env.mem['lootforge.fast'] = '1';
@@ -353,14 +263,20 @@ const timed = async (fn) => { const t0 = Date.now(); await fn(); return Date.now
   delete env.mem['lootforge.fast'];
 
   t.section('vyber stylu');
+  // rozhodnuti uzivatele: jen svatyne (vychozi) a bubny
+  const styleIds = Reel.STYLES.map((s) => s.id).join(',');
+  t.ok(styleIds === 'shrine,reels', `styly: ${styleIds}`);
   delete env.mem['lootforge.revealStyle'];
-  t.ok(Reel.Style.id === 'reels', 'vychozi styl: klasicke bubny');
-  Reel.Style.id = 'warp';
-  t.ok(env.mem['lootforge.revealStyle'] === 'warp' && Reel.Style.pick() === 'warp', 'volba se ulozi');
-  Reel.Style.id = 'neexistuje';
-  t.ok(Reel.Style.id === 'warp', 'neznamy styl se neulozi');
-  env.mem['lootforge.revealStyle'] = 'rozbite';
-  t.ok(Reel.Style.id === 'reels', 'poskozena volba = vychozi');
+  t.ok(Reel.Style.id === 'shrine', 'vychozi styl: svatyne');
+  Reel.Style.id = 'reels';
+  t.ok(env.mem['lootforge.revealStyle'] === 'reels' && Reel.Style.pick() === 'reels', 'volba se ulozi');
+  Reel.Style.id = 'vault';
+  t.ok(Reel.Style.id === 'reels', 'neznamy styl se neulozi');
+  for (const old of ['vault', 'warp', 'pack', 'random', 'rozbite']) {
+    env.mem['lootforge.revealStyle'] = old;
+    t.ok(Reel.Style.id === 'shrine', `stara / poskozena volba ${old} = svatyne`);
+  }
+  t.ok(Reel.vault === undefined && Reel.warp === undefined && Reel.pack === undefined, 'vault, warp a pack jsou pryc');
   delete env.mem['lootforge.revealStyle'];
   delete env.mem['lootforge.fast'];
 

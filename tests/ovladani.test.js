@@ -63,7 +63,7 @@ const drop = (name, rarity) => ({ name, img: `/lcu/${name}.jpg`, rarity: rarity 
   t.section('rezim odhaleni podle poctu odmen');
   // which animation ran - with several items a summary replaces it afterwards
   let called = '';
-  for (const fn of ['play', 'playMulti', 'cascade', 'unlock', 'reroll', 'vault', 'warp', 'pack', 'shrine']) {
+  for (const fn of ['play', 'playMulti', 'cascade', 'unlock', 'reroll', 'shrine']) {
     const real = Reel[fn];
     Reel[fn] = (...args) => { called = fn; return real(...args); };
   }
@@ -88,11 +88,11 @@ const drop = (name, rarity) => ({ name, img: `/lcu/${name}.jpg`, rarity: rarity 
   env.mem['lootforge.fast'] = '1';
   for (const [style, n, opts, expected] of [
     ['shrine', 2, { reel: true }, 'playMulti'],   // no video in the tests -> the reels
-    ['vault', 1, { reel: true }, 'vault'],
-    ['warp', 3, { reel: true }, 'warp'],
-    ['pack', 9, { reel: true }, 'pack'],
-    ['vault', 1, { unlock: true }, 'unlock'],
-    ['warp', 1, { reroll: [drop('A'), drop('B'), drop('C')] }, 'reroll'],
+    ['reels', 1, { reel: true }, 'play'],
+    ['reels', 9, { reel: true }, 'cascade'],
+    ['shrine', 1, { unlock: true }, 'unlock'],
+    ['shrine', 1, { reroll: [drop('A'), drop('B'), drop('C')] }, 'reroll'],
+    ['vault', 1, { reel: true }, 'play'],          // stara volba -> svatyne -> bez videa bubny
     ['nesmysl', 1, { reel: true }, 'play'],
   ]) {
     called = '';
@@ -100,17 +100,9 @@ const drop = (name, rarity) => ({ name, img: `/lcu/${name}.jpg`, rarity: rarity 
     app.showReveal(style);
     const drops = Array.from({ length: n }, (_, i) => drop('Vec' + i, i === 1 ? 'EPIC' : 'DEFAULT'));
     const run = app.revealDrops(drops, style, opts);
-    setTimeout(() => Reel.skip(), 300);   // the pack would otherwise wait for clicks
     await run;
     t.ok(called === expected, `styl ${style}, ${Object.keys(opts)[0]} -> ${called}`);
   }
-  env.mem['lootforge.revealStyle'] = 'random';
-  const seen = new Set();
-  for (let i = 0; i < 40; i++) {
-    const s = Reel.Style.pick();
-    seen.add(s);
-  }
-  t.ok(seen.size >= 3 && !seen.has('random'), `Surprise me vybira skutecne styly (${[...seen].join(', ')})`);
   delete env.mem['lootforge.revealStyle'];
   if (fastBefore === undefined) delete env.mem['lootforge.fast']; else env.mem['lootforge.fast'] = fastBefore;
 
