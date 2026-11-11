@@ -20,6 +20,10 @@ All notable changes to LootForge are listed here. The format follows
   itself round your click, the app breaks into pieces that fly off into the
   depth, and the circle opens onto the scene. When you close it the pieces fly
   back into place. Fast mode keeps the quick gate.
+- **A new unlock.** Unlocking a shard or buying in the Mythic Shop needs no
+  clicking: the card lies in pieces over the shrine's circle, the pieces with
+  the real artwork spiral in and click together, the cracks blaze in the
+  rarity colour and heal in a flash, and the finished card is left floating.
 - **The Forge behind the app.** While LootForge looks for the client, the three
   rings of a hextech astrolabe turn restlessly round a floating crystal. When it
   connects they lock into one emblem, the crystal flares, a shockwave runs over

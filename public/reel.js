@@ -604,6 +604,13 @@ globalThis.Reel = (function () {
 
     unlockCharge(sec) { this.riser(sec, 0.14); },
 
+    /** A shard clicking into the card: a small crystal knock, each one a step higher. */
+    unlockSnap(i) {
+      const n = SPARKLE[i % SPARKLE.length];
+      this.bell(NOTE(n + 12), 0.35, 0.016, 0, { pan: i % 2 ? 0.3 : -0.3, wet: 0.45, index: 1.4 });
+      this.noise(0.05, 0.05, 'bandpass', 3200 + (i % 5) * 400, null, 0, { q: 5, wet: 0.2 });
+    },
+
     // --- reroll ---
 
     /** Placing a shard on the altar - stone on stone, each one a little higher. */
@@ -1200,7 +1207,541 @@ globalThis.Reel = (function () {
     else art.target = img;
   }
 
+  // ======================================================================
+  //  UNLOCK - strepy karty se nad kruhem svatyne magicky slepi v jednu kartu
+  // ======================================================================
+
+  /**
+   * Bez klikani (rozhodnuti uzivatele): rozbita karta se skutecnou kresbou se sleti
+   * do jedne, spary se rozzari a zaceli a na jeji misto si lehne skutecna karta.
+   * Pozadi je smycka svatyne (bez truhly); strepy kresli vlastni WebGL2 v realnem case.
+   * Bez WebGL2 / souboru svatyne = puvodni obrad z CSS (`unlockCss`).
+   */
   function unlock(drop, host) {
+    skipRequested = false;
+    return (async () => {
+      const ok = await unlockGL(drop, host).catch(() => false);
+      if (!ok) await unlockCss(drop, host);
+    })();
+  }
+
+  const UL_VS = `#version 300 es
+    in vec3 a_pos; in vec3 a_nrm; in vec2 a_uv; in float a_kind;
+    uniform mat4 u_model; uniform vec2 u_view; uniform vec2 u_ctr; uniform float u_f;
+    out vec3 v_n; out vec2 v_uv; out float v_kind; out vec3 v_w;
+    void main() {
+      vec4 w = u_model * vec4(a_pos, 1.0);
+      v_n = mat3(u_model) * a_nrm; v_uv = a_uv; v_kind = a_kind; v_w = w.xyz;
+      // stejna perspektiva jako CSS (perspective f, puvod ve stredu karty)
+      float k = (u_f - w.z) / u_f;
+      gl_Position = vec4((u_ctr * k + w.xy) * 2.0 / u_view, -w.z / 4000.0 * k, k);
+    }`;
+  const UL_FS = `#version 300 es
+    precision highp float;
+    in vec3 v_n; in vec2 v_uv; in float v_kind; in vec3 v_w;
+    uniform sampler2D u_front; uniform sampler2D u_back; uniform sampler2D u_seam;
+    uniform vec3 u_tint; uniform float u_seamA; uniform float u_heal; uniform float u_gray;
+    uniform float u_pulse; uniform float u_alpha; uniform vec2 u_card; uniform float u_time;
+    out vec4 o;
+    void main() {
+      // zaoblene rohy jako .sx-card (14 px na 220)
+      vec2 p = (v_uv - 0.5) * u_card;
+      vec2 q = abs(p) - (u_card * 0.5 - 14.0);
+      if (v_kind < 1.5 && length(max(q, 0.0)) > 14.0) discard;
+      vec3 n = normalize(v_n);
+      vec3 L = normalize(vec3(-0.45, 0.6, 1.0));
+      float dif = 0.62 + 0.38 * max(dot(n, L), 0.0);
+      float spec = pow(max(dot(reflect(-L, n), vec3(0.0, 0.0, 1.0)), 0.0), 24.0);
+      vec3 c;
+      if (v_kind < 0.5) {
+        c = texture(u_front, v_uv).rgb;
+        c = mix(c, vec3(dot(c, vec3(0.3, 0.55, 0.15))) * vec3(0.8, 0.86, 1.0), u_gray);
+      } else if (v_kind < 1.5) {
+        c = texture(u_back, vec2(1.0 - v_uv.x, v_uv.y)).rgb;
+      } else {
+        // tloustka strepu: zhava hrana
+        o = vec4(u_tint * (1.6 + 2.0 * u_pulse) + 0.3, 1.0) * u_alpha;
+        return;
+      }
+      c = c * dif + spec * 0.35 + u_pulse * 0.45 * u_tint;
+      // spary: obrys kazdeho strepu, pri zaceleni vlna od stredu ven
+      float s = texture(u_seam, v_uv).r;
+      float heal = smoothstep(u_heal - 0.08, u_heal + 0.08, length(p / u_card.y));
+      float flick = 0.85 + 0.15 * sin(u_time * 23.0 + v_uv.y * 40.0);
+      c += (u_tint * 2.2 + 0.25) * s * u_seamA * heal * flick;
+      o = vec4(c, 1.0) * u_alpha;
+    }`;
+  const UL_PVS = `#version 300 es
+    in vec4 a_a; in vec4 a_b; in vec2 a_t;
+    uniform float u_t; uniform vec2 u_view; uniform vec2 u_ctr; uniform float u_f; uniform float u_dpr;
+    out float v_a;
+    void main() {
+      float u = clamp((u_t - a_t.x) / a_t.y, 0.0, 1.0);
+      float e = u * u * (3.0 - 2.0 * u);
+      // spirala dovnitr: odstup od cile se otaci a zkracuje
+      vec3 d = a_a.xyz - a_b.xyz;
+      float ang = a_a.w * e;
+      d.xy = mat2(cos(ang), sin(ang), -sin(ang), cos(ang)) * d.xy;
+      vec3 w = a_b.xyz + d * (1.0 - e);
+      float k = (u_f - w.z) / u_f;
+      gl_Position = vec4((u_ctr * k + w.xy) * 2.0 / u_view, 0.0, k);
+      v_a = sin(3.14159 * u) * step(0.001, u) * step(u, 0.999);
+      gl_PointSize = a_b.w * u_dpr / k;
+    }`;
+  const UL_PFS = `#version 300 es
+    precision highp float;
+    in float v_a; uniform vec3 u_tint; out vec4 o;
+    void main() {
+      float r = length(gl_PointCoord - 0.5) * 2.0;
+      float g = exp(-r * r * 4.0) * v_a;
+      o = vec4((u_tint + 0.35) * g, 0.0);
+    }`;
+
+  /** Bunky Voronoie orezane na obdelnik karty (x doprava, y nahoru, stred karty = 0). */
+  function cardCells(w, h, cols, rows, rnd) {
+    const seeds = [];
+    for (let j = 0; j < rows; j++) {
+      for (let i = 0; i < cols; i++) {
+        seeds.push([(-0.5 + (i + 0.5 + (rnd() - 0.5) * 0.7) / cols) * w, (-0.5 + (j + 0.5 + (rnd() - 0.5) * 0.7) / rows) * h]);
+      }
+    }
+    return seeds.map((s, a) => {
+      let poly = [[-w / 2, -h / 2], [w / 2, -h / 2], [w / 2, h / 2], [-w / 2, h / 2]];
+      seeds.forEach((t, b) => {
+        if (a === b || !poly.length) return;
+        // polorovina bliz k s nez k t
+        const nx = t[0] - s[0], ny = t[1] - s[1];
+        const c = (nx * (s[0] + t[0]) + ny * (s[1] + t[1])) / 2;
+        const inside = (p) => nx * p[0] + ny * p[1] <= c;
+        const out = [];
+        poly.forEach((p, k) => {
+          const q = poly[(k + 1) % poly.length];
+          const pi = inside(p), qi = inside(q);
+          if (pi) out.push(p);
+          if (pi !== qi) {
+            const dp = nx * p[0] + ny * p[1] - c, dq = nx * q[0] + ny * q[1] - c;
+            const f = dp / (dp - dq);
+            out.push([p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f]);
+          }
+        });
+        poly = out;
+      });
+      return poly;
+    }).filter((p) => p.length >= 3);
+  }
+
+  function loadImage(url, ms) {
+    return new Promise((resolve) => {
+      if (!url || typeof Image !== 'function') return resolve(null);
+      const img = new Image();
+      const t = setTimeout(() => resolve(null), ms);
+      img.onload = () => { clearTimeout(t); resolve(img); };
+      img.onerror = () => { clearTimeout(t); resolve(null); };
+      img.src = url;
+    });
+  }
+
+  /** Lic a rub karty jako obrazky (jako .sx-card: kresba pres celou kartu, stin dole, matny rub). */
+  async function unlockFaces(d, W, H) {
+    const front = document.createElement('canvas');
+    const back = document.createElement('canvas');
+    front.width = back.width = W;
+    front.height = back.height = H;
+    const f = front.getContext('2d');
+    f.fillStyle = '#07090d';
+    f.fillRect(0, 0, W, H);
+    const big = d.splash && !d.icon ? await loadImage(d.splash, 2500) : null;
+    const img = big || await loadImage(d.img, 2500);
+    const cover = (im, posY) => {
+      const s = Math.max(W / im.width, H / im.height);
+      const iw = im.width * s, ih = im.height * s;
+      f.drawImage(im, (W - iw) / 2, (H - ih) * posY, iw, ih);
+    };
+    if (img && d.icon) {
+      f.save();
+      f.filter = 'blur(26px) saturate(1.5) brightness(.55)';
+      cover(img, 0.5);
+      f.restore();
+      const bx = W * 0.16, by = H * 0.14, bw = W * 0.68, bh = H * 0.56;
+      const s = Math.min(bw / img.width, bh / img.height);
+      f.drawImage(img, bx + (bw - img.width * s) / 2, by + (bh - img.height * s) / 2, img.width * s, img.height * s);
+    } else if (img) {
+      cover(img, 0.3);
+    }
+    const g = f.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, 'rgba(0,0,0,.18)'); g.addColorStop(0.22, 'rgba(0,0,0,0)');
+    g.addColorStop(0.52, 'rgba(0,0,0,0)'); g.addColorStop(0.82, 'rgba(4,6,10,.92)'); g.addColorStop(1, '#04060a');
+    f.fillStyle = g;
+    f.fillRect(0, 0, W, H);
+    const b = back.getContext('2d');
+    const bg = b.createLinearGradient(0, 0, W * 0.4, H);
+    bg.addColorStop(0, '#141a24'); bg.addColorStop(0.7, '#090c12');
+    b.fillStyle = bg;
+    b.fillRect(0, 0, W, H);
+    // sestiuhelnik uprostred rubu
+    const hx = W / 2, hy = H / 2, hr = W * 0.14;
+    b.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const a = Math.PI / 2 + (i * Math.PI) / 3;
+      b[i ? 'lineTo' : 'moveTo'](hx + hr * Math.cos(a), hy + hr * Math.sin(a) * 1.15);
+    }
+    b.closePath();
+    b.strokeStyle = 'rgba(255,255,255,.2)';
+    b.lineWidth = W / 110;
+    b.stroke();
+    return { front, back };
+  }
+
+  /** Obrys strepu (spary) - ostra cara a zare kolem, v souradnicich textury karty. */
+  function seamTexture(cells, cw, ch, W, H) {
+    const c = document.createElement('canvas');
+    c.width = W;
+    c.height = H;
+    const x = c.getContext('2d');
+    x.fillStyle = '#000';
+    x.fillRect(0, 0, W, H);
+    const path = () => {
+      x.beginPath();
+      for (const poly of cells) {
+        poly.forEach((p, i) => x[i ? 'lineTo' : 'moveTo']((p[0] / cw + 0.5) * W, (0.5 - p[1] / ch) * H));
+        x.closePath();
+      }
+    };
+    x.strokeStyle = '#fff';
+    x.filter = `blur(${(W / 60).toFixed(1)}px)`;
+    x.globalAlpha = 0.55;
+    x.lineWidth = W / 40;
+    path(); x.stroke();
+    x.filter = 'none';
+    x.globalAlpha = 1;
+    x.lineWidth = W / 220;
+    path(); x.stroke();
+    return c;
+  }
+
+  async function unlockGL(drop, host) {
+    if (Motion.fast || typeof document.createElement('canvas').getContext !== 'function') return false;
+    const rarity = drop.rarity || 'DEFAULT';
+    const r = rank(rarity);
+    const stage = makeEl('ox-stage sx-stage ul-stage', `
+      <canvas class="sx-canvas"></canvas>
+      <div class="sx-sun"></div>
+      <canvas class="ul-shards"></canvas>
+      <div class="sx-world"></div>`);
+    const canvas = stage.querySelector('.sx-canvas');
+    const sc = stage.querySelector('.ul-shards');
+    const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, premultipliedAlpha: true });
+    const g2 = sc.getContext('webgl2', { alpha: true, antialias: true, premultipliedAlpha: true });
+    if (!gl || !g2) return false;
+    let assets;
+    try {
+      assets = await Promise.race([loadShrine(), new Promise((_, reject) => setTimeout(() => reject(new Error('shrine timeout')), 12000))]);
+    } catch (_) { return false; }
+    const none = document.createElement('canvas');
+    none.width = none.height = 1;
+    const gfx = shrineGL(gl, canvas, { chest: none, magic: none });
+    const meta = assets.meta;
+    const loop = makeVideo(assets.urls.loop);
+    loop.loop = true;
+    try { await videoReady(loop, 5000); } catch (_) { return false; }
+
+    // --- strepy: geometrie v px karty (220 x 317), meritko k az pri kresleni ---
+    let seed = 1 + Math.floor(Math.random() * 1e6);
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const cells = cardCells(CARD_W, CARD_H, 4, 6, rnd);
+    const faces = await unlockFaces(drop, 440, 634);
+    const seams = seamTexture(cells, CARD_W, CARD_H, 440, 634);
+    const TH = 8;
+    const verts = [];
+    const pieces = cells.map((poly) => {
+      const cx = poly.reduce((a, p) => a + p[0], 0) / poly.length;
+      const cy = poly.reduce((a, p) => a + p[1], 0) / poly.length;
+      const first = verts.length / 9;
+      const v = (x, y, z, nx, ny, nz, kind) => verts.push(x - cx, y - cy, z, nx, ny, nz, x / CARD_W + 0.5, 0.5 - y / CARD_H, kind);
+      for (let i = 1; i < poly.length - 1; i++) {
+        for (const p of [poly[0], poly[i], poly[i + 1]]) v(p[0], p[1], TH / 2, 0, 0, 1, 0);
+        for (const p of [poly[0], poly[i + 1], poly[i]]) v(p[0], p[1], -TH / 2, 0, 0, -1, 1);
+      }
+      poly.forEach((p, i) => {
+        const q = poly[(i + 1) % poly.length];
+        const len = Math.hypot(q[0] - p[0], q[1] - p[1]) || 1;
+        const nx = (q[1] - p[1]) / len, ny = -(q[0] - p[0]) / len;
+        for (const [a, z] of [[p, 1], [q, 1], [q, -1], [p, 1], [q, -1], [p, -1]]) v(a[0], a[1], (z * TH) / 2, nx, ny, 0, 2);
+      });
+      return { cx, cy, first, count: verts.length / 9 - first, dist: Math.hypot(cx, cy) };
+    });
+    // od srdce ven: stred se slepi prvni
+    const order = pieces.slice().sort((a, b) => a.dist - b.dist);
+    const T_MOVE = 1.05;
+    order.forEach((p, i) => {
+      p.arrive = 1.25 + 0.8 * (i / Math.max(1, order.length - 1)) + rnd() * 0.06;
+      p.appear = rnd() * 0.25;
+      const th = rnd() * Math.PI * 2;
+      const rad = CARD_H * (0.95 + rnd() * 1.05);
+      p.start = [p.cx * 1.6 + Math.cos(th) * rad * 1.35, p.cy * 1.3 + Math.sin(th) * rad * 0.8, (rnd() - 0.62) * CARD_H * 2.6];
+      p.drift = [(rnd() - 0.5) * 30, 14 + rnd() * 22, (rnd() - 0.5) * 30];
+      const ax = [rnd() - 0.5, rnd() - 0.5, rnd() - 0.5];
+      const al = Math.hypot(...ax) || 1;
+      p.axis = ax.map((a) => a / al);
+      p.angle = (1.2 + rnd() * 2.2) * Math.PI * (rnd() < 0.5 ? -1 : 1);
+      p.spin = (rnd() - 0.5) * 1.4;
+      p.swirl = (0.9 + rnd() * 0.8) * (th > Math.PI ? 1 : -1);
+    });
+
+    const prog = (g, vs, fs) => {
+      const pr = g.createProgram();
+      for (const [type, src] of [[g.VERTEX_SHADER, vs], [g.FRAGMENT_SHADER, fs]]) {
+        const s = g.createShader(type);
+        g.shaderSource(s, src);
+        g.compileShader(s);
+        if (!g.getShaderParameter(s, g.COMPILE_STATUS)) throw new Error(g.getShaderInfoLog(s));
+        g.attachShader(pr, s);
+      }
+      g.linkProgram(pr);
+      if (!g.getProgramParameter(pr, g.LINK_STATUS)) throw new Error(g.getProgramInfoLog(pr));
+      const loc = {};
+      return { p: pr, u: (n) => (n in loc ? loc[n] : (loc[n] = g.getUniformLocation(pr, n))) };
+    };
+    const tex = (src, unit) => {
+      const t = g2.createTexture();
+      g2.activeTexture(g2.TEXTURE0 + unit);
+      g2.bindTexture(g2.TEXTURE_2D, t);
+      g2.texImage2D(g2.TEXTURE_2D, 0, g2.RGBA, g2.RGBA, g2.UNSIGNED_BYTE, src);
+      g2.generateMipmap(g2.TEXTURE_2D);
+      g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_MIN_FILTER, g2.LINEAR_MIPMAP_LINEAR);
+      g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_WRAP_S, g2.CLAMP_TO_EDGE);
+      g2.texParameteri(g2.TEXTURE_2D, g2.TEXTURE_WRAP_T, g2.CLAMP_TO_EDGE);
+      return t;
+    };
+    const P = prog(g2, UL_VS, UL_FS);
+    const PP = prog(g2, UL_PVS, UL_PFS);
+    tex(faces.front, 0);
+    tex(faces.back, 1);
+    tex(seams, 2);
+    const meshVao = g2.createVertexArray();
+    g2.bindVertexArray(meshVao);
+    g2.bindBuffer(g2.ARRAY_BUFFER, g2.createBuffer());
+    g2.bufferData(g2.ARRAY_BUFFER, new Float32Array(verts), g2.STATIC_DRAW);
+    [['a_pos', 3, 0], ['a_nrm', 3, 3], ['a_uv', 2, 6], ['a_kind', 1, 8]].forEach(([n, size, off]) => {
+      const l = g2.getAttribLocation(P.p, n);
+      g2.enableVertexAttribArray(l);
+      g2.vertexAttribPointer(l, size, g2.FLOAT, false, 36, off * 4);
+    });
+    // jiskry: odkud (xyz, otoceni spiraly), kam (xyz, velikost), kdy (start, delka)
+    const MOTES = 170;
+    const md = [];
+    for (let i = 0; i < MOTES; i++) {
+      const th = rnd() * Math.PI * 2, rad = CARD_H * (1.2 + rnd() * 1.6);
+      md.push(Math.cos(th) * rad * 1.4, Math.sin(th) * rad * 0.8, (rnd() - 0.5) * CARD_H * 2, (rnd() < 0.5 ? -1 : 1) * (1 + rnd() * 1.5),
+        (rnd() - 0.5) * CARD_W, (rnd() - 0.5) * CARD_H, 0, 3 + rnd() * 6,
+        0.1 + rnd() * 1.9, 0.5 + rnd() * 0.5);
+    }
+    const moteVao = g2.createVertexArray();
+    g2.bindVertexArray(moteVao);
+    g2.bindBuffer(g2.ARRAY_BUFFER, g2.createBuffer());
+    g2.bufferData(g2.ARRAY_BUFFER, new Float32Array(md), g2.STATIC_DRAW);
+    [['a_a', 4, 0], ['a_b', 4, 4], ['a_t', 2, 8]].forEach(([n, size, off]) => {
+      const l = g2.getAttribLocation(PP.p, n);
+      g2.enableVertexAttribArray(l);
+      g2.vertexAttribPointer(l, size, g2.FLOAT, false, 40, off * 4);
+    });
+
+    // --- scena: karta stoji nad kruhem svatyne, tam kde jinak visi truhla ---
+    host.innerHTML = '';
+    host.appendChild(stage);
+    const world = stage.querySelector('.sx-world');
+    const sunEl = stage.querySelector('.sx-sun');
+    const cam = shrineCamera(meta.loop.camera, meta.loop.lens, meta.loop.sensor);
+    const centre = cam.project([0, 0, meta.loop.chest_z + 0.55]);
+    const tint = rgbOf(rarity === 'DEFAULT' ? 'GOLD' : rarity).map((c) => c / 255);
+    const gold = rgbOf('GOLD').map((c) => c / 255);
+    stage.style.setProperty('--win', rarityVar(rarity));
+    sc.style.setProperty('--glow', rarityVar(rarity));
+    const visH = host.clientHeight || stage.clientHeight || 720;
+    const k = clamp((0.5 * visH) / CARD_H, 0.7, 2.4);
+    world.style.left = `${(centre[0] * 100).toFixed(2)}%`;
+    world.style.top = `${(centre[1] * 100).toFixed(2)}%`;
+    world.style.transform = `scale3d(${k.toFixed(3)}, ${k.toFixed(3)}, ${k.toFixed(3)})`;
+    stage.style.setProperty('--persp', `${Math.round(1400 * k)}px`);
+    sunEl.style.left = world.style.left;
+    sunEl.style.top = world.style.top;
+    sunEl.style.setProperty('--sun', rarityVar(rarity));
+
+    loop.play().catch(() => {});
+    const TS = Motion.t(1000) / 1000;
+    const BURST = 2.35;
+    let t0 = performance.now();
+    let flash = 0;
+    let burst = false;
+    let snaps = 0;
+    let lastSnap = 0;
+    let running = true;
+    Sfx.unlockCharge(BURST * TS);
+    const mix3 = (a, b, f) => a.map((x, i) => x + (b[i] - x) * f);
+    const model = (p, t) => {
+      // pozice: drift, pak spirala dovnitr; otoceni kolem vlastni osy az do nuly
+      const m0 = p.arrive - T_MOVE;
+      const td = Math.min(t, m0);
+      const s = [p.start[0] + p.drift[0] * td, p.start[1] + p.drift[1] * td, p.start[2] + p.drift[2] * td];
+      const u = clamp((t - m0) / T_MOVE, 0, 1);
+      const e = u * u * u * (u * (u * 6 - 15) + 10);
+      const sw = p.swirl * e;
+      const dx = (s[0] - p.cx) * (1 - e), dy = (s[1] - p.cy) * (1 - e);
+      let x = p.cx + dx * Math.cos(sw) - dy * Math.sin(sw);
+      let y = p.cy + dx * Math.sin(sw) + dy * Math.cos(sw);
+      let z = s[2] * (1 - e);
+      const ang = (p.angle + p.spin * td) * (1 - e);
+      // spojena karta se pred vybuchem chveje
+      const tr = t > 2.05 && t < BURST ? smooth((t - 2.05) / 0.3) * 1.6 : 0;
+      x += Math.sin(t * 71 + p.cx) * tr;
+      y += Math.cos(t * 63 + p.cy) * tr;
+      const [ax, ay, az] = p.axis;
+      const c = Math.cos(ang), sn = Math.sin(ang), C = 1 - c;
+      x *= k; y *= k; z *= k;
+      return new Float32Array([
+        (c + ax * ax * C) * k, (ay * ax * C + az * sn) * k, (az * ax * C - ay * sn) * k, 0,
+        (ax * ay * C - az * sn) * k, (c + ay * ay * C) * k, (az * ay * C + ax * sn) * k, 0,
+        (ax * az * C + ay * sn) * k, (ay * az * C - ax * sn) * k, (c + az * az * C) * k, 0,
+        x, y, z, 1,
+      ]);
+    };
+    const draw = (t) => {
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const W = sc.clientWidth, H = sc.clientHeight;
+      const cw = Math.max(2, Math.round(W * dpr)), ch = Math.max(2, Math.round(H * dpr));
+      if (sc.width !== cw || sc.height !== ch) { sc.width = cw; sc.height = ch; }
+      g2.viewport(0, 0, cw, ch);
+      g2.clearColor(0, 0, 0, 0);
+      g2.clear(g2.COLOR_BUFFER_BIT | g2.DEPTH_BUFFER_BIT);
+      const ctr = [centre[0] * W - W / 2, H / 2 - centre[1] * H];
+      const f = 1400 * k;
+      const heal = burst ? clamp((t - BURST) / 0.45, 0, 1) * 1.3 : 0;
+      const fade = burst ? 1 - smooth((t - BURST - 0.25) / 0.3) : 1;
+      if (fade <= 0) return;
+      g2.enable(g2.DEPTH_TEST);
+      g2.enable(g2.BLEND);
+      g2.blendFunc(g2.ONE, g2.ONE_MINUS_SRC_ALPHA);
+      g2.useProgram(P.p);
+      g2.bindVertexArray(meshVao);
+      const u = P.u;
+      g2.uniform1i(u('u_front'), 0);
+      g2.uniform1i(u('u_back'), 1);
+      g2.uniform1i(u('u_seam'), 2);
+      g2.uniform2f(u('u_view'), W, H);
+      g2.uniform2fv(u('u_ctr'), ctr);
+      g2.uniform1f(u('u_f'), f);
+      g2.uniform2f(u('u_card'), CARD_W, CARD_H);
+      g2.uniform1f(u('u_time'), t);
+      // barva rarity se rozlije az pri spojovani (do te doby zlata)
+      const tc = mix3(gold, tint, smooth((t - 1.4) / 0.8));
+      g2.uniform3fv(u('u_tint'), tc);
+      const charge = smooth((t - 1.9) / 0.45);
+      g2.uniform1f(u('u_seamA'), burst ? 2.2 : 0.75 + 1.6 * charge);
+      g2.uniform1f(u('u_heal'), heal);
+      g2.uniform1f(u('u_gray'), burst ? 0 : 0.72 - 0.3 * charge);
+      for (const p of pieces) {
+        const a = smooth((t - p.appear) / 0.35) * fade;
+        if (a <= 0) continue;
+        const since = t - p.arrive;
+        g2.uniform1f(u('u_pulse'), since > 0 ? Math.exp(-since * 7) : 0);
+        g2.uniform1f(u('u_alpha'), a);
+        g2.uniformMatrix4fv(u('u_model'), false, model(p, t));
+        g2.drawArrays(g2.TRIANGLES, p.first, p.count);
+      }
+      // jiskry, ktere se stahuji do karty
+      g2.disable(g2.DEPTH_TEST);
+      g2.blendFunc(g2.ONE, g2.ONE);
+      g2.useProgram(PP.p);
+      g2.bindVertexArray(moteVao);
+      g2.uniform1f(PP.u('u_t'), t);
+      g2.uniform2f(PP.u('u_view'), W, H);
+      g2.uniform2fv(PP.u('u_ctr'), ctr);
+      g2.uniform1f(PP.u('u_f'), f);
+      g2.uniform1f(PP.u('u_dpr'), dpr * k);
+      g2.uniform3fv(PP.u('u_tint'), tc);
+      g2.drawArrays(g2.POINTS, 0, MOTES);
+    };
+    const look = (t) => ({
+      tint: mix3(gold, tint, smooth((t - 1.4) / 0.8)), time: t, flash: flash * 0.6, fog: 1,
+      level: (0.7 + 0.25 * r) * (0.8 + 0.8 * smooth(t / 2.2)) * (1 + 1.6 * flash),
+      v1: 0, v2: 0,
+      sun: centre, sunA: burst ? 1.1 * Math.exp(-(t - BURST) * 2.4) * (1 + 0.3 * r) : 0, sunRot: t * 0.25,
+      cam, floorZ: meta.loop.floor_z, waveR: burst ? (t - BURST) * 7 : 0, waveA: burst ? 2.2 * Math.exp(-(t - BURST) * 1.1) : 0,
+      chest: null,
+    });
+    let lastNow = t0;
+    const frame = (now) => {
+      // scena zije, dokud je odhaleni otevrene (po zavreni zmizi z DOMu nebo se skryje)
+      if (!running || stage.isConnected === false || (stage.getClientRects && !stage.getClientRects().length)) { loop.pause(); return; }
+      const dt = Math.min(0.05, (now - lastNow) / 1000);
+      lastNow = now;
+      flash *= Math.exp(-dt * 3.5);
+      let t = (now - t0) / 1000 / TS;
+      if (skipRequested && t < BURST) { t0 -= (BURST - t) * TS * 1000; t = BURST; }
+      for (const p of pieces) {
+        if (!p.snapped && t >= p.arrive) {
+          p.snapped = true;
+          if (now - lastSnap > 55) { lastSnap = now; Sfx.unlockSnap(snaps++); }
+        }
+      }
+      gfx.draw(loop, look(t));
+      draw(t);
+      requestAnimationFrame(frame);
+    };
+    requestAnimationFrame(frame);
+
+    try {
+      await waitUntil(() => (performance.now() - t0) / 1000 / TS >= BURST, BURST * TS * 1000 + 500);
+      // --- zaceleni: zablesk, spary zmizi vlnou od stredu, nahoru si lehne skutecna karta ---
+      burst = true;
+      flash = 1.6;
+      Sfx.unlockBurst(rarity);
+      hit(stage, rarity);
+      await unlockCard(drop, world, sunEl);
+    } catch (err) {
+      running = false;
+      throw err;
+    }
+    return true;
+  }
+
+  /** Skutecna karta (licem k divakovi) se rozsviti na miste slepenych strepu. */
+  function unlockCard(d, world, sunEl) {
+    const el = makeEl(`sx-card fx-card ul-card rare-${d.rarity || 'DEFAULT'}`, shrineCardHtml(d, true));
+    el.style.setProperty('--rc', rarityVar(d.rarity));
+    el.style.transform = 'rotateY(180deg)';
+    world.appendChild(el);
+    cardEdges(el);
+    el.classList.add('is-lit');
+    if (/SKIN/.test(d.type || '')) el.classList.add('is-open');
+    el.addEventListener('click', () => {
+      if (el.classList.contains('is-open') && typeof document.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        document.dispatchEvent(new CustomEvent('reel:drop', { detail: d }));
+      }
+    });
+    const t0 = performance.now();
+    const T = Motion.t(1000) / 1000;
+    return new Promise((resolve) => {
+      const frame = (now) => {
+        if (el.isConnected === false) return resolve();
+        const t = (now - t0) / 1000 / T + (skipRequested ? 2 : 0);
+        el.style.opacity = String(smooth((t - 0.12) / 0.3));
+        el.style.setProperty('--rim-on', (1 - 0.5 * smooth((t - 0.4) / 1)).toFixed(2));
+        const pop = 1 + 0.06 * Math.sin(Math.PI * clamp(t / 0.5, 0, 1));
+        el.style.transform = `rotateY(180deg) scale(${pop.toFixed(4)})`;
+        el.style.setProperty('--fs', (0.4 + 0.8 * (1 - Math.exp(-t * 6))).toFixed(3));
+        el.style.setProperty('--fo', t < 1.6 ? Math.exp(-t * 2.6).toFixed(3) : '0');
+        el.style.setProperty('--fr', `${(t * 25).toFixed(1)}deg`);
+        sunEl.style.opacity = (0.45 * smooth(t / 0.8)).toFixed(3);
+        sunEl.style.transform = `rotate(${(t * 3).toFixed(2)}deg)`;
+        if (t < 1.6) requestAnimationFrame(frame);
+        else resolve();
+      };
+      requestAnimationFrame(frame);
+    });
+  }
+
+  function unlockCss(drop, host) {
     skipRequested = false;
     const rarity = drop.rarity || 'DEFAULT';
     const art = preloadArt(drop);
