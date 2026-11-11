@@ -585,6 +585,49 @@ body.rr-on { padding-bottom: 130px; }
 .reveal.is-leaving .gate-line { animation: gate-line-out .3s .2s ease-in both; }
 .reveal.is-leaving .reveal-inner { animation: content-out .26s ease-in both; }
 
+/* the dive: a circle of runes draws itself round the click, the app breaks into pieces
+   that fly off into the depth (app.js diveIn), and the circle opens onto the scene */
+body.is-diving .backdrop { animation: bg-dive 1.5s cubic-bezier(.5,0,.6,1) both; }
+body.is-dived:not(.is-diving) :is(.topbar, .tabs, main, .legal) { visibility: hidden; }
+.reveal.is-diving .reveal-gate { display: none; }
+.reveal.is-diving .reveal-inner { animation: content-in .5s .95s ease-out both; }
+/* the opening circle lights up as it passes */
+.reveal.is-diving::before {
+  content: ''; position: absolute; inset: 0; z-index: 1; pointer-events: none;
+  background: radial-gradient(circle at var(--dive-x, 50%) var(--dive-y, 50%), rgba(255,236,190,.5), transparent 30%);
+  animation: dive-flare 1.6s ease-out both;
+}
+.dive-ring {
+  position: fixed; z-index: 61; width: 240px; height: 240px; pointer-events: none;
+  transform: translate(-50%, -50%);
+  filter: drop-shadow(0 0 6px rgba(240,200,120,.9)) drop-shadow(0 0 22px rgba(200,150,70,.6));
+}
+.dive-ring svg { width: 100%; height: 100%; overflow: visible; }
+.dive-ring circle, .dive-ring path {
+  fill: none; stroke: #f3d9a0; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round;
+}
+.dive-ring .thin { stroke-width: .7; opacity: .7; }
+.dive-ring circle, .dive-ring .dr-c path { stroke-dasharray: 1; stroke-dashoffset: 1; animation: ring-draw .5s cubic-bezier(.4,0,.2,1) forwards; }
+.dive-ring .dr-b circle { animation-delay: .08s; }
+.dive-ring .dr-c path { animation-delay: .16s; animation-duration: .6s; }
+.dive-ring .dr-a > path, .dive-ring .dr-b > path { opacity: 0; animation: ring-runes .3s .22s ease-out forwards; }
+.dive-ring .dr-a { animation: ring-spin 3s linear infinite; }
+.dive-ring .dr-b { animation: ring-spin 2.2s linear infinite reverse; }
+.dive-ring .dr-c { animation: ring-spin 5s linear infinite; }
+@keyframes ring-draw { to { stroke-dashoffset: 0; } }
+@keyframes ring-runes { to { opacity: 1; } }
+@keyframes ring-spin { to { transform: rotate(360deg); } }
+@keyframes bg-dive {
+  0%   { transform: none; filter: none; }
+  45%  { transform: scale(1.04); filter: brightness(1.15); }
+  100% { transform: scale(1.4); filter: brightness(1.6); }
+}
+@keyframes dive-flare {
+  0%, 50% { opacity: 0; }
+  65%     { opacity: 1; }
+  100%    { opacity: 0; }
+}
+
 @keyframes gate-line {
   0%   { transform: scaleX(0);   opacity: 0; }
   45%  { transform: scaleX(1);   opacity: 1; }

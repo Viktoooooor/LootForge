@@ -15,6 +15,11 @@ All notable changes to LootForge are listed here. The format follows
   still-glowing card and lifts the rarity one step. The last strike cracks the
   mould and the new skin rises out of it. Without WebGL2 the old altar still
   plays.
+- **A dive into the scene.** Opening a chest, rerolling, unlocking or buying
+  in the Mythic Shop no longer cuts straight to 3D: a circle of runes draws
+  itself round your click, the app breaks into pieces that fly off into the
+  depth, and the circle opens onto the scene. When you close it the pieces fly
+  back into place. Fast mode keeps the quick gate.
 - **The Forge behind the app.** While LootForge looks for the client, the three
   rings of a hextech astrolabe turn restlessly round a floating crystal. When it
   connects they lock into one emblem, the crystal flares, a shockwave runs over

@@ -718,7 +718,7 @@ async function openChest(lootId, repeat) {
   if (!ids) return toast('Missing a key or another ingredient.', true);
 
   await withBusy(async () => {
-    showReveal(`Opening: ${nameOf(item)}`);
+    showReveal(`Opening: ${nameOf(item)}`, true);
     const res = await craft(recipe.recipeName, ids, times);
     const drops = dropsFrom(res);
     await revealDrops(drops, null, { reel: true });
@@ -736,7 +736,7 @@ async function openTestChest(count, onlyRare) {
   if (state.busy || !globalThis.TestChest) return;
   state.busy = true;
   try {
-    showReveal(onlyRare ? 'TEST - jackpot' : `TEST - opening ${count}x`);
+    showReveal(onlyRare ? 'TEST - jackpot' : `TEST - opening ${count}x`, true);
     const drops = await TestChest.roll(count, onlyRare);
     await revealDrops(drops, 'TEST - simulated, nothing changed on your account', { reel: true });
   } catch (err) {
@@ -791,7 +791,7 @@ async function openEverything() {
   const total = plan.reduce((n, p) => n + p.times, 0);
 
   await withBusy(async () => {
-    showReveal('Opening everything…');
+    showReveal('Opening everything…', true);
     stopRequested = false;
     showProgress(0, total);
     $('#reveal-stop').hidden = false;
@@ -937,7 +937,7 @@ async function upgrade(lootId) {
   if (!ids) return toast('Not enough essence.', true);
 
   await withBusy(async () => {
-    showReveal('Unlocking…');
+    showReveal('Unlocking…', true);
     const res = await craft(recipe.recipeName, ids, 1);
     const drops = dropsFrom(res);
     if (!test) bumpStats({ unlocked: 1, spent: { [currencyForUpgrade(item)]: item.upgradeEssenceValue || 0 } });
@@ -972,7 +972,7 @@ async function rerollSelected() {
   const offered = items.map((it) => ({ name: nameOf(it), img: imgUrl(it), rarity: it.rarity || 'DEFAULT' }));
 
   await withBusy(async () => {
-    showReveal(test ? 'TEST - reroll (simulated)' : 'Reroll');
+    showReveal(test ? 'TEST - reroll (simulated)' : 'Reroll', true);
     const res = await craft(recipe.recipeName, ids, 1);
     const drops = dropsFrom(res);
     if (!test) bumpStats({ rerolls: 1 });
@@ -1958,7 +1958,7 @@ async function buyOffer(catalogEntryId) {
   if (!ok) return;
 
   await withBusy(async () => {
-    showReveal(entry.isTest ? 'TEST - Mythic Shop (simulated)' : 'Mythic Shop');
+    showReveal(entry.isTest ? 'TEST - Mythic Shop (simulated)' : 'Mythic Shop', true);
     await purchase(entry);
     if (!entry.isTest) bumpStats({ purchases: 1, spent: { CURRENCY_mythic: entry.price } });
     const drop = {
@@ -1979,7 +1979,113 @@ let testShards = null;   // rolled once per page load
 let testOffer = null;    // the test offer in the Mythic Shop
 let gateTimer = null;
 
-function showReveal(title) {
+// kde hrac naposled kliknul - odtud se pri ponoru do sceny UI rozleti
+let diveFrom = null;
+document.addEventListener('pointerdown', (e) => { diveFrom = { x: e.clientX, y: e.clientY, t: Date.now() }; }, true);
+let divePieces = null;   // rozletene dilky UI (animace), pri zavreni se slozi zpet
+
+/** Rozlozi UI na dilky: projde od korenu dolu, dokud je prvek velky; jen to, co je videt. */
+function diveCollect() {
+  const W = innerWidth, H = innerHeight, big = W * H * 0.1;
+  const out = [];
+  const shells = [];   // velke obaly, do kterych se slo hloubeji - jejich pozadi se rozplyne
+  const walk = (el, depth) => {
+    if (out.length > 140) return;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2 || r.bottom < 0 || r.top > H || r.right < 0 || r.left > W) return;
+    const kids = [...el.children].filter((k) => !/^(SCRIPT|STYLE|TEMPLATE)$/.test(k.tagName));
+    if (r.width * r.height > big && kids.length && depth < 7) {
+      const cs = getComputedStyle(el);
+      if (!/rgba\(0, 0, 0, 0\)|transparent/.test(cs.backgroundColor) || parseFloat(cs.borderTopWidth) > 0 || cs.boxShadow !== 'none') shells.push(el);
+      kids.forEach((k) => walk(k, depth + 1));
+    } else out.push({ el, r });
+  };
+  document.querySelectorAll('.topbar, .tabs, main, .legal').forEach((el) => walk(el, 0));
+  return { pieces: out, shells };
+}
+
+/** Kruh run kolem kliknuti: dva prstence s runami, toci se proti sobe. */
+function diveRing(x, y) {
+  const runes = (r, n, h) => Array.from({ length: n }, (_, i) => {
+    const a = (i / n) * Math.PI * 2, c = Math.cos(a), sn = Math.sin(a);
+    const k = i % 3;
+    const p = (rr, t) => `${(c * rr - sn * t).toFixed(1)},${(sn * rr + c * t).toFixed(1)}`;
+    if (k === 0) return `M${p(r - h, 0)}L${p(r + h, 0)}`;
+    if (k === 1) return `M${p(r - h, -h * 0.6)}L${p(r + h, 0)}L${p(r - h, h * 0.6)}`;
+    return `M${p(r, -h * 0.7)}L${p(r + h * 0.8, 0)}L${p(r, h * 0.7)}L${p(r - h * 0.8, 0)}Z`;
+  }).join('');
+  const el = document.createElement('div');
+  el.className = 'dive-ring';
+  el.style.left = `${x}px`;
+  el.style.top = `${y}px`;
+  el.innerHTML = `<svg viewBox="-120 -120 240 240" aria-hidden="true">
+    <g class="dr-a"><circle r="104" pathLength="1"/><circle r="96" pathLength="1" class="thin"/><path d="${runes(100, 36, 4)}"/></g>
+    <g class="dr-b"><circle r="74" pathLength="1"/><path d="${runes(64, 18, 6)}"/><circle r="54" pathLength="1" class="thin"/></g>
+    <g class="dr-c"><path d="M0,-44L38,22L-38,22Z M0,44L38,-22L-38,-22Z" pathLength="1"/></g>
+  </svg>`;
+  document.body.appendChild(el);
+  return el;
+}
+
+/** Ponor: kruh run, UI se rozleti od nej do 3D (vlna od stredu), kruhem se proleti do sceny. */
+function diveIn(reveal, x, y) {
+  const W = innerWidth, H = innerHeight;
+  const ring = diveRing(x, y);
+  const { pieces, shells } = diveCollect();
+  const anims = shells.map((el) => el.animate([{}, { backgroundColor: 'transparent', borderColor: 'transparent', boxShadow: 'none' }],
+    { duration: 500, delay: 280, easing: 'ease-in', fill: 'both' }));
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const deg = (span) => ((rnd() - 0.5) * span).toFixed(0);
+  for (const { el, r } of pieces) {
+    const cx = r.left + r.width / 2 - x, cy = r.top + r.height / 2 - y;
+    const d = Math.hypot(cx, cy) || 1;
+    const k = (Math.max(W, H) * (0.55 + rnd() * 0.6)) / d;
+    const frames = [
+      { transform: 'perspective(1100px)', opacity: 1, filter: 'none' },
+      { transform: `perspective(1100px) translate3d(${(cx * k * 0.06).toFixed(0)}px, ${(cy * k * 0.06).toFixed(0)}px, ${(40 + rnd() * 60).toFixed(0)}px) rotateX(${deg(20)}deg) rotateY(${deg(20)}deg)`, opacity: 1, filter: 'brightness(1.5)', offset: 0.18 },
+      { transform: `perspective(1100px) translate3d(${(cx * k).toFixed(0)}px, ${(cy * k).toFixed(0)}px, ${(-500 - rnd() * 900).toFixed(0)}px) rotateX(${deg(160)}deg) rotateY(${deg(160)}deg) rotateZ(${deg(90)}deg)`, opacity: 0, filter: 'brightness(.6)' },
+    ];
+    const delay = 180 + Math.min(360, d * 0.38);   // vlna od kruhu ven
+    anims.push(el.animate(frames, { duration: 720, delay, easing: 'cubic-bezier(.5,0,.75,.4)', fill: 'both' }));
+  }
+  divePieces = anims;
+  // kruh se rozevre pres cele okno - za nim scena
+  const R = Math.hypot(Math.max(x, W - x), Math.max(y, H - y));
+  reveal.style.setProperty('--dive-x', `${Math.round(x)}px`);
+  reveal.style.setProperty('--dive-y', `${Math.round(y)}px`);
+  reveal.animate([
+    { clipPath: `circle(0px at ${x}px ${y}px)` },
+    { clipPath: `circle(0px at ${x}px ${y}px)`, offset: 0.55 },
+    { clipPath: `circle(${Math.round(R)}px at ${x}px ${y}px)` },
+  ], { duration: 1500, easing: 'cubic-bezier(.6,0,.3,1)' });
+  const done = () => ring.remove();
+  ring.animate([
+    { transform: 'translate(-50%, -50%) scale(.6)', opacity: 0 },
+    { transform: 'translate(-50%, -50%) scale(1)', opacity: 1, offset: 0.25 },
+    { transform: 'translate(-50%, -50%) scale(1.08)', opacity: 1, offset: 0.55 },
+    { transform: `translate(-50%, -50%) scale(${(R / 200).toFixed(2)})`, opacity: 0.55, offset: 0.78 },
+    { transform: `translate(-50%, -50%) scale(${(R / 90).toFixed(2)})`, opacity: 0 },
+  ], { duration: 1550, easing: 'cubic-bezier(.55,0,.35,1)', fill: 'forwards' }).finished.then(done, done);
+}
+
+/** Zpet z hloubky: dilky se sletnou na misto. */
+function diveOut() {
+  const anims = divePieces;
+  divePieces = null;
+  if (!anims) return;
+  for (const a of anims) {
+    a.updatePlaybackRate(-2.2);
+    a.play();
+    a.finished.then(() => a.cancel(), () => {});
+  }
+}
+
+/**
+ * `dive`: misto brany se UI roztahne k mistu kliknuti a rozplyne, tam vzplane zare
+ * a scena doleti z priblizeni (prechod z obycejneho UI do 3D, ~1 s). Rychly rezim = brana.
+ */
+function showReveal(title, dive = false) {
   skipAnim = false;
   const reveal = $('#reveal');
   reveal.classList.remove('is-cinematic', 'is-leaving');
@@ -1997,8 +2103,25 @@ function showReveal(title) {
   // the gate rolls out - so it does not pop up like an ordinary dialog. The craft
   // runs during that second anyway, so the wait for the client hides under it.
   document.body.classList.add('reveal-open');   // nothing should scroll under the reveal
-  reveal.classList.add('is-entering');
   clearTimeout(gateTimer);
+  const fast = !globalThis.Reel || Reel.Motion.fast;
+  if (dive && !fast && !document.body.classList.contains('is-dived')) {
+    const recent = diveFrom && Date.now() - diveFrom.t < 4000;
+    const x = recent ? diveFrom.x : innerWidth / 2;
+    const y = recent ? diveFrom.y : innerHeight / 2;
+    reveal.style.setProperty('--dive-x', `${Math.round(x)}px`);
+    reveal.style.setProperty('--dive-y', `${Math.round(y)}px`);
+    try { diveIn(reveal, x, y); } catch (_) { /* bez Web Animations staci zbytek */ }
+    document.body.classList.add('is-diving', 'is-dived');
+    reveal.classList.add('is-diving');
+    gateTimer = setTimeout(() => {
+      reveal.classList.remove('is-diving');
+      document.body.classList.remove('is-diving');
+    }, 1600);
+    Reel.Sfx.dive();
+    return;
+  }
+  reveal.classList.add('is-entering');
   gateTimer = setTimeout(() => reveal.classList.remove('is-entering'), 900);
   if (globalThis.Reel) Reel.Sfx.gateOpen();
 }
@@ -2008,15 +2131,22 @@ function closeReveal() {
   const reveal = $('#reveal');
   if (reveal.hidden) return;
 
-  reveal.classList.remove('is-entering');
+  reveal.classList.remove('is-entering', 'is-diving');
   reveal.classList.add('is-leaving');
   if (globalThis.Reel) Reel.Sfx.gateClose();
+  // po ponoru se UI zase vynori z hloubky (ne skokem)
+  const dived = document.body.classList.contains('is-dived');
+  document.body.classList.remove('is-diving');
 
   clearTimeout(gateTimer);
   gateTimer = setTimeout(() => {
     reveal.hidden = true;
     reveal.classList.remove('is-leaving', 'is-cinematic');
     document.body.classList.remove('reveal-open');
+    if (dived) {
+      document.body.classList.remove('is-dived');
+      diveOut();
+    }
   }, 360);
 }
 

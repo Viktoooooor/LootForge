@@ -588,6 +588,15 @@ globalThis.Reel = (function () {
       this.bell(NOTE(14), 1.3, 0.018, 0.17, { wet: 0.7, pan: 0.3 });
     },
 
+    /** Diving from the app into a scene: air rushing in towards the click, a soft bloom of bells. */
+    dive() {
+      this.noise(0.75, 0.16, 'bandpass', 300, 2400, 0, { q: 1.1, attack: 0.45, pan: [-0.4, 0.4], wet: 0.4 });
+      this.noise(0.6, 0.08, 'lowpass', 200, 700, 0, { attack: 0.4, wet: 0.2 });
+      this.kick(70, 34, 1.1, 0.16, 0.5, { wet: 0.45 });
+      this.bell(NOTE(7), 1.6, 0.02, 0.48, { wet: 0.8 });
+      this.bell(NOTE(14), 1.8, 0.014, 0.56, { wet: 0.8, pan: 0.3 });
+    },
+
     gateClose() {
       this.noise(0.45, 0.08, 'lowpass', 3200, 240, 0, { attack: 0.04, wet: 0.3, pan: [0.3, -0.3] });
       this.kick(85, 38, 0.5, 0.18, 0.02, { wet: 0.25 });

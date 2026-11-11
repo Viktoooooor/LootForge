@@ -454,6 +454,7 @@ async function mythicShop(creds) {
           rarity: meta.rarity,
           price: pay.finalDelta != null ? pay.finalDelta : pay.delta,
           paymentKey: option.key,
+          currency: pay.name,   // klic platby se jmenuje ruzne (i '0-Payment Option 0'), mena ne
           owned: (f.ownedQuantity || 0) >= (f.maxQuantity || 1),
         };
       }).filter(Boolean);

@@ -28,7 +28,7 @@ const t = suite('shop');
   t.info(`${shop.stores.length} rotaci, ${entries.length} nabidek: ${shop.stores.map((s) => `${s.label} (${s.entries.length})`).join(', ')}`);
   t.ok(shop.stores.every((s, i, a) => i === 0 || a[i - 1].order <= s.order), 'rotace serazene (featured napred)');
   t.ok(entries.every((e) => e.storeId && e.catalogEntryId && e.paymentKey && e.price > 0), 'kazda nabidka ma obchod, id, platbu a cenu');
-  t.ok(entries.every((e) => /mythic_essence/.test(e.paymentKey)), 'plati se jen mythic esenci');
+  t.ok(entries.every((e) => (e.currency ? e.currency === 'lol_mythic_essence' : /mythic_essence/.test(e.paymentKey))), 'plati se jen mythic esenci');
   const withImg = entries.filter((e) => e.img).length;
   t.ok(withImg / entries.length >= 0.9, `obrazky naparovane: ${withImg}/${entries.length}`);
   const img = entries.find((e) => e.img);

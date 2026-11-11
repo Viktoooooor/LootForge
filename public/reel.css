@@ -757,6 +757,13 @@
   position: absolute; inset: 0; z-index: 1; margin: 0; overflow: clip;
   container-type: size; pointer-events: auto;
 }
+/* po ponoru z UI scena doleti z priblizeni - na obalu, ne na .sx-stage: otres (is-hit) prepisuje
+   jeho animation a po sundani by se dolet spustil znovu */
+.reveal-cards:has(.sx-stage) > .reel-host { animation: stage-settle .9s cubic-bezier(.2,.7,.25,1) both; }
+@keyframes stage-settle {
+  from { scale: 1.14; filter: blur(8px) brightness(1.7); opacity: 0; }
+  to   { scale: 1; filter: none; opacity: 1; }
+}
 .sx-stage {
   /* centrovani okraji, ne transformaci: otres (is-hit / is-quake) animuje transform
      a na tu chvili by scena uskocila doprava dolu */
@@ -944,6 +951,7 @@
   html:not(.motion-full) .unlock-label.is-final { animation-duration: .2s; }
   html:not(.motion-full) .ox-stage.is-hit,
   html:not(.motion-full) .ox-stage.is-quake { animation: none; }
+  html:not(.motion-full) .reveal-cards:has(.sx-stage) > .reel-host { animation: none; }
   html:not(.motion-full) .sc-flash { display: none; }
   html:not(.motion-full) .sx-hint.is-on { animation: none; }
 }
