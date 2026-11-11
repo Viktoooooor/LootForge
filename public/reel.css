@@ -905,6 +905,16 @@
 
 /* --- respecting the system's reduce-motion setting --- */
 /* ...unless the user turned fast mode off themselves (html.motion-full, reel.js) */
+/* ====================================================================== */
+/*  FOUNDRY (reroll) - rendered in Blender (scripts/foundry/), composited like the shrine */
+/* ====================================================================== */
+/* klik = uder bucharu, ne tazeni jako u truhly */
+.fx-stage .sx-canvas { cursor: pointer; }
+.fx-stage .sx-canvas:active { cursor: pointer; }
+/* skutecna karta lezi presne na vyrenderovane (jeji rub se shoduje se sestiuhelnikem) */
+.fx-card { cursor: default; }
+.fx-card.is-open { cursor: pointer; }
+
 /* Motion in reel.js already shortens the timing; this is mostly about flashing. */
 @media (prefers-reduced-motion: reduce) {
   html:not(.motion-full) .is-unveiled .rface { animation: none; opacity: 0; }

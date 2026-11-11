@@ -8,6 +8,13 @@ All notable changes to LootForge are listed here. The format follows
 
 ### Added
 
+- **The Foundry**, the new reroll: a scene rendered in Blender. Your three
+  shards drop into three cauldrons, the molten gold runs down channels carved
+  into a great stone, joins into one and pours into a card-shaped mould on the
+  anvil. Then you forge it - every click brings a giant drop hammer down on the
+  still-glowing card and lifts the rarity one step. The last strike cracks the
+  mould and the new skin rises out of it. Without WebGL2 the old altar still
+  plays.
 - **The Forge behind the app.** While LootForge looks for the client, the three
   rings of a hextech astrolabe turn restlessly round a floating crystal. When it
   connects they lock into one emblem, the crystal flares, a shockwave runs over

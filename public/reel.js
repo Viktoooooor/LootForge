@@ -683,6 +683,34 @@ globalThis.Reel = (function () {
     unlockBurst(rarity) {
       this.burst(rarity === 'DEFAULT' ? 'EPIC' : rarity);
     },
+
+    // --- the foundry (reroll) ---
+
+    /** Molten metal: a low roar with a hiss on top, `sec` long (the pour into the stone). */
+    forgePour(sec, delay = 0) {
+      this.noise(sec, 0.11, 'lowpass', 520, 260, delay, { attack: 0.4, wet: 0.35 });
+      this.noise(sec, 0.035, 'bandpass', 3600, 2400, delay, { q: 0.8, attack: 0.6, wet: 0.3, pan: [-0.3, 0.3] });
+      this.kick(60, 30, 1.4, 0.18, delay, { wet: 0.4 });
+    },
+
+    /** A card drops into its cauldron: a splash and a sizzle. */
+    forgeSplash(i) {
+      this.noise(0.5, 0.08, 'bandpass', 1800, 700, 0, { q: 1.2, wet: 0.3, pan: (i - 1) * 0.5 });
+      this.noise(0.9, 0.03, 'highpass', 5000, 8000, 0.05, { wet: 0.4, pan: (i - 1) * 0.5 });
+      this.kick(90, 40, 0.4, 0.12, 0, { wet: 0.25 });
+    },
+
+    /** The ram lands on the card: iron on iron, a ring a step higher every strike. */
+    forgeStrike(i, last) {
+      const s = CLIMB_STEPS[Math.min(i, CLIMB_STEPS.length - 1)];
+      this.kick(150, 30, 1.2, 0.55, 0, { wet: 0.3 });
+      this.noise(0.18, 0.2, 'bandpass', 2600, 900, 0, { q: 1.4, wet: 0.25 });
+      this.noise(0.9, 0.06, 'highpass', 3000, 9000, 0.02, { wet: 0.5, pan: [0.5, -0.5] });   // jiskry
+      // kov zvoni neharmonicky (kovadlina), o krok vys s kazdym uderem
+      this.bell(NOTE(s), last ? 2.4 : 1.2, 0.07, 0, { wet: 0.5, index: 2.4 });
+      this.bell(NOTE(s) * 2.76, last ? 1.8 : 0.9, 0.025, 0.004, { wet: 0.55, pan: 0.3, index: 1.6 });
+      this.noise(0.6, 0.03, 'bandpass', 1200, 400, 0.25, { q: 0.7, attack: 0.08, wet: 0.4 });   // pist syci
+    },
   };
 
   // ======================================================================
@@ -1238,7 +1266,272 @@ globalThis.Reel = (function () {
    * portal is earned. The result's rarity colour (--win) is therefore set only
    * at the bloom - earlier the glow behind the scene would give it away.
    */
+  // ======================================================================
+  //  REROLL = THE FOUNDRY (rendered in Blender, scripts/foundry/, composited like the shrine)
+  // ======================================================================
+
+  /*
+   * Tri karty spadnou do tri kotlu, zlato steka drazkami v kameni do formy na kovadline,
+   * pak hrac klika: kazdy klik = uder bucharu shora, rarita o stupen vys (jako nabijeni
+   * truhly ve svatyni). Posledni klik = finale: forma praskne, karta vystoupa a otoci se.
+   * Ctyri videa (intro, loop, strike, finale) - nahore zaklad, dole magie: R = runy bucharu
+   * a praskliny formy, G = uder (jiskry, razova vlna, zablesk). Barvi je prohlizec.
+   * Bez WebGL2 / souboru / kodeku zustava puvodni CSS obrad (rerollCss).
+   */
+  const FOUNDRY_DIR = 'foundry/';
+  let foundryAssets = null;
+  let foundryWarmUntil = 0;
+
+  function loadFoundry() {
+    if (foundryAssets) return foundryAssets;
+    const get = async (f) => {
+      const res = await fetch(FOUNDRY_DIR + f);
+      if (!res.ok) throw new Error(`${f}: ${res.status}`);
+      return res;
+    };
+    const blobUrl = async (f) => URL.createObjectURL(await (await get(f)).blob());
+    foundryAssets = (async () => {
+      const meta = await (await get('foundry.json')).json();
+      const [intro, loop, strike, finale] = await Promise.all(['intro.webm', 'loop.webm', 'strike.webm', 'finale.webm'].map(blobUrl));
+      return { meta, urls: { intro, loop, strike, finale } };
+    })();
+    foundryAssets.catch(() => { foundryAssets = null; });
+    return foundryAssets;
+  }
+
   function reroll(offered, result, pool, host) {
+    return foundry(offered, result, pool, host);
+  }
+
+  function foundry(offered, result, pool, host) {
+    skipRequested = false;
+    const top = rank(result.rarity);
+    return (async () => {
+      let assets;
+      let gfx;
+      const stage = makeEl('ox-stage sx-stage fx-stage', `
+        <canvas class="sx-canvas"></canvas>
+        <div class="sx-sun"></div>
+        <div class="sx-world"></div>
+        <div class="sx-hint"></div>`);
+      const canvas = stage.querySelector('.sx-canvas');
+      try {
+        const gl = typeof canvas.getContext === 'function'
+          && canvas.getContext('webgl2', { alpha: false, antialias: false, premultipliedAlpha: true });
+        if (!gl) throw new Error('no WebGL2');
+        assets = await Promise.race([loadFoundry(), new Promise((_, reject) => setTimeout(() => reject(new Error('foundry timeout')), 12000))]);
+        // shrineGL kresli i truhlu z atlasu - tady zadna, staci prazdny obrazek
+        const none = document.createElement('canvas');
+        none.width = none.height = 1;
+        gfx = shrineGL(gl, canvas, { chest: none, magic: none });
+      } catch (err) {
+        return rerollCss(offered, result, pool, host);
+      }
+      const meta = assets.meta;
+      const videos = {};
+      for (const k of ['intro', 'loop', 'strike', 'finale']) videos[k] = makeVideo(assets.urls[k]);
+      videos.loop.loop = true;
+      try {
+        await Promise.all(Object.values(videos).map((v) => videoReady(v, 5000)));
+      } catch (err) {
+        return rerollCss(offered, result, pool, host);
+      }
+
+      host.innerHTML = '';
+      host.appendChild(stage);
+      const hint = stage.querySelector('.sx-hint');
+      const world = stage.querySelector('.sx-world');
+      const sunEl = stage.querySelector('.sx-sun');
+      const rate = Motion.fast ? 1.8 : 1;
+      Object.values(videos).forEach((v) => { v.playbackRate = rate; });
+      const cam = shrineCamera({ pos: [0, -1, 0], target: [0, 0, 0] }, 28, 36);   // vlna po podlaze tu neni
+      const HOT = meta.loop.hot || [0.49, 0.86];   // forma na obrazovce ve smycce (odtud stoupaji jiskry)
+      const tintOf = (r) => rgbOf(r === 0 ? 'GOLD' : RARITY_RANK[r]).map((c) => c / 255);
+      const S = { phase: 'intro', video: videos.intro, rarity: 0, flash: 0, heat: 0, t: 0, busy: false, running: true, lastInput: performance.now() };
+
+      const look = () => ({
+        tint: tintOf(S.rarity), time: S.t, flash: S.flash * 0.5, fog: 0.8 * S.heat, heat: S.heat, hot: HOT,
+        // runy a praskliny, v cekani pomalu dychaji
+        level: (1.0 + 0.12 * S.rarity) * (1 + 1.4 * S.flash) * (1 + 0.1 * S.heat * Math.sin(S.t * 1.8)),
+        v1: 1.5 * (1 + S.flash), v2: 0,                          // uder: jiskry, vlna, zablesk
+        sun: [0.5, 0.5], sunA: 0, sunRot: 0, cam, floorZ: 0, waveR: 0, waveA: 0, chest: null,
+      });
+      let last = performance.now();
+      const frame = (now) => {
+        if (!S.running || stage.isConnected === false) return;
+        const dt = Math.min(0.05, (now - last) / 1000);
+        last = now;
+        S.t += dt;
+        S.flash *= Math.exp(-dt * 3.5);
+        // zivot ve stojici scene (jiskry, teteleni, mlha) jen pri stojici kamere: smycka a uder
+        const still = S.phase === 'loop' && S.video !== videos.intro;
+        S.heat += ((still ? 1 : 0) - S.heat) * Math.min(1, dt * (still ? 1.5 : 6));
+        if (S.phase === 'loop' && Motion.fast && !S.busy && now - S.lastInput > 300) { S.lastInput = now; click(); }
+        gfx.draw(S.video, look());
+        requestAnimationFrame(frame);
+      };
+      const setHint = (text) => { hint.textContent = text; hint.classList.toggle('is-on', !!text); };
+      /** Prepne na jine video az ve chvili, kdy ma prvni snimek - jinak by obraz problikl. */
+      const switchTo = async (v, from = 0) => {
+        v.currentTime = from;
+        v.play().catch(() => {});
+        await waitUntil(() => v.currentTime > from + 0.01 || v.ended, 1500);
+        const prev = S.video;
+        S.video = v;
+        if (prev !== v) prev.pause();
+      };
+
+      let finaleGo;
+      const finaleP = new Promise((resolve) => { finaleGo = resolve; });
+      const strike = async () => {
+        S.busy = true;
+        await switchTo(videos.strike);
+        await waitUntil(() => videos.strike.currentTime >= meta.strike.impact - 0.01 || videos.strike.ended, 2000);
+        S.rarity = Math.min(top, S.rarity + 1);
+        S.flash = 1;
+        const lastOne = S.rarity === top;
+        Sfx.forgeStrike(S.rarity, lastOne);
+        hit(stage, RARITY_RANK[S.rarity]);
+        setHint(lastOne ? 'Click to finish' : 'Click to strike');
+        await waitUntil(() => videos.strike.ended || videos.strike.currentTime >= videos.strike.duration - 0.04, 2000);
+        await switchTo(videos.loop);
+        S.busy = false;
+      };
+      const click = () => {
+        if (S.phase === 'intro') { skipIntro(); return; }
+        if (S.phase !== 'loop' || S.busy) return;
+        if (S.rarity < top) strike();
+        else { S.phase = 'finale'; setHint(''); finaleGo(); }
+      };
+      let introDone = false;
+      const skipIntro = () => {
+        if (introDone) return;
+        const v = videos.intro;
+        if (v.duration && v.currentTime < v.duration - 0.6) v.currentTime = v.duration - 0.5;
+      };
+      const onDown = () => { S.lastInput = performance.now(); click(); };
+      canvas.addEventListener('pointerdown', onDown);
+      keyHandler = (e) => {
+        if (!(e.key === ' ' || e.code === 'Space' || e.key === 'Enter')) return false;
+        S.lastInput = performance.now();
+        click();
+        return true;
+      };
+
+      try {
+        requestAnimationFrame(frame);
+        // --- 1) liti: karty do kotlu, zlato kamenem do formy (pri dalsim rerollu hned po sobe se zkrati)
+        if (performance.now() < foundryWarmUntil || skipRequested || Motion.fast) {
+          if (!skipRequested) await switchTo(videos.intro, Math.max(0, meta.intro.frames / 30 - 2.2));
+        } else {
+          await videos.intro.play().catch(() => {});
+          [0.66, 1.5, 2.33].forEach((sec, i) => setTimeout(() => Sfx.forgeSplash(i), sec * 1000 / rate));
+          setTimeout(() => Sfx.forgePour(3.4), 2.7 * 1000 / rate);
+          setTimeout(() => Sfx.forgePour(1.4), 5.1 * 1000 / rate);
+          setHint('');
+        }
+        if (!skipRequested) {
+          await waitUntil(() => videos.intro.ended || videos.intro.currentTime >= videos.intro.duration - 0.04, 12000);
+        }
+        introDone = true;
+        // --- 2) kovani: kazdy klik jeden uder
+        if (!skipRequested) {
+          await switchTo(videos.loop);
+          S.phase = 'loop';
+          S.lastInput = performance.now();
+          setHint(top === 0 ? 'Click to finish' : 'Click to strike');
+          await Promise.race([finaleP, waitUntil(() => skipRequested, 600000)]);
+          await waitUntil(() => !S.busy || skipRequested, 3000);
+        }
+        // --- 3) finale: posledni rana, forma praskne, karta vystoupa
+        S.phase = 'finale';
+        setHint('');
+        const fv = videos.finale;
+        if (skipRequested) {
+          S.rarity = top;
+          await switchTo(fv, Math.max(0, fv.duration - 0.1));
+        } else {
+          await switchTo(fv);
+          await waitUntil(() => fv.currentTime >= meta.finale.impact - 0.01 || fv.ended, 3000);
+          S.rarity = top;
+          S.flash = 1.6;
+          Sfx.forgeStrike(top, true);
+          Sfx.burst(result.rarity || 'DEFAULT');
+          hit(stage, result.rarity);
+          await waitUntil(() => fv.ended || fv.currentTime >= fv.duration - 0.08 || skipRequested, 6000);
+        }
+        await foundryCard(result, stage, world, sunEl, meta.finale.card);
+      } finally {
+        canvas.removeEventListener('pointerdown', onDown);
+        keyHandler = null;
+        foundryWarmUntil = performance.now() + 25000;
+        // posledni snimek zustava pod kartou, pak se kresleni zastavi
+        setTimeout(() => { S.running = false; Object.values(videos).forEach((v) => v.pause()); }, 1500);
+      }
+    })();
+  }
+
+  /** The real card goes over the rendered one (same place and size, its back first), then turns. */
+  function foundryCard(d, stage, world, sunEl, rect) {
+    const r = rect || { x0: 0.42, x1: 0.58, y0: 0.3, y1: 0.7 };
+    const H = stage.clientHeight || 720;
+    const k = ((r.y1 - r.y0) * H) / CARD_H;
+    world.style.left = `${(((r.x0 + r.x1) / 2) * 100).toFixed(2)}%`;
+    world.style.top = `${(((r.y0 + r.y1) / 2) * 100).toFixed(2)}%`;
+    world.style.transform = `scale3d(${k.toFixed(3)}, ${k.toFixed(3)}, ${k.toFixed(3)})`;
+    stage.style.setProperty('--persp', `${Math.round(1400 * k)}px`);
+    const el = makeEl(`sx-card fx-card rare-${d.rarity || 'DEFAULT'}`, shrineCardHtml(d, true));
+    el.style.setProperty('--rc', rarityVar(d.rarity));
+    world.appendChild(el);
+    cardEdges(el);
+    sunEl.style.setProperty('--sun', rarityVar(d.rarity));
+    sunEl.style.left = world.style.left;
+    sunEl.style.top = world.style.top;
+    const t0 = performance.now();
+    const T = Motion.t(1000) / 1000;
+    let played = false;
+    return new Promise((resolve) => {
+      const frame = (now) => {
+        if (stage.isConnected === false) return resolve();
+        const t = (now - t0) / 1000 / T + (skipRequested ? 1 : 0);
+        el.style.opacity = String(smooth(t / 0.15));
+        const flip = 180 * smooth((t - 0.35) / 0.55);
+        const pop = 1 + 0.08 * Math.sin(Math.PI * clamp((t - 0.35) / 0.55, 0, 1));
+        el.style.transform = `rotateY(${flip.toFixed(2)}deg) scale(${pop.toFixed(4)})`;
+        if (t > 0.3) {
+          el.classList.add('is-lit');
+          el.style.setProperty('--rim-on', (0.4 + 0.6 * smooth((t - 0.3) / 0.4)).toFixed(2));
+        }
+        if (!played && t > 0.5) {
+          played = true;
+          Sfx.flip(rank(d.rarity));
+          Sfx.land(d.rarity || 'DEFAULT', 1);
+          if (/SKIN/.test(d.type || '')) el.classList.add('is-open');
+        }
+        const fsT = t - 0.6;
+        if (fsT > 0 && fsT < 1.6) {
+          el.style.setProperty('--fs', (0.4 + 0.8 * (1 - Math.exp(-fsT * 6))).toFixed(3));
+          el.style.setProperty('--fo', Math.exp(-fsT * 2.6).toFixed(3));
+          el.style.setProperty('--fr', `${(fsT * 25).toFixed(1)}deg`);
+        } else {
+          el.style.setProperty('--fo', '0');
+        }
+        sunEl.style.opacity = (0.45 * smooth((t - 0.6) / 0.8)).toFixed(3);
+        sunEl.style.transform = `rotate(${(t * 3).toFixed(2)}deg)`;
+        if (t < 2.2) requestAnimationFrame(frame);
+        else resolve();
+      };
+      requestAnimationFrame(frame);
+      // klik na odhalenou kartu skinu = detail (jako ve svatyni)
+      el.addEventListener('click', () => {
+        if (el.classList.contains('is-open') && typeof document.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+          document.dispatchEvent(new CustomEvent('reel:drop', { detail: d }));
+        }
+      });
+    });
+  }
+
+  function rerollCss(offered, result, pool, host) {
     skipRequested = false;
     const rarity = result.rarity || 'DEFAULT';
     const vp = viewport();
@@ -1589,6 +1882,8 @@ globalThis.Reel = (function () {
     uniform float u_sunA, u_sunRot;
     uniform vec3 u_camPos, u_camR, u_camU, u_camF;
     uniform float u_tanX, u_floorZ, u_waveR, u_waveA;
+    uniform float u_heat;
+    uniform vec2 u_hot;
     float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
     float noise(vec2 p) {
       vec2 i = floor(p), f = fract(p);
@@ -1600,6 +1895,13 @@ globalThis.Reel = (function () {
       vec2 uv = v_uv;
       vec2 bUV = vec2(uv.x, uv.y * 0.5);
       vec2 mUV = vec2(uv.x, 0.5 + uv.y * 0.5);
+      // slevarna: vzduch nad zhavym kovem se tetelí (posun jen tam, kam stoupa teplo zespodu)
+      if (u_heat > 0.0) {
+        vec3 hb = textureLod(u_vid, vec2(uv.x, min(uv.y + 0.07, 1.0) * 0.5), 4.5).rgb;
+        float hot = smoothstep(0.35, 0.9, hb.r - hb.b * 0.8) * u_heat;
+        vec2 w = vec2(noise(uv * vec2(9.0, 5.0) + vec2(0.0, u_time * 2.2)), noise(uv * vec2(7.0, 4.0) - vec2(u_time * 1.3, u_time * 1.9))) - 0.5;
+        bUV += w * vec2(0.0035, 0.0025) * hot;
+      }
       vec3 base = texture(u_vid, bUV).rgb;
       vec3 m = texture(u_vid, mUV).rgb;
       vec3 b = textureLod(u_vid, mUV, 3.5).rgb * 0.55 + textureLod(u_vid, mUV, 5.5).rgb * 0.6;
@@ -1626,7 +1928,33 @@ globalThis.Reel = (function () {
       vec2 q = uv * vec2(2.6, 1.6);
       float f = fbm(q + vec2(u_time * 0.035, u_time * 0.006)) * fbm(q * 1.4 + vec2(-u_time * 0.05, 0.3));
       float low = smoothstep(0.25, 0.95, uv.y) * 0.7 + 0.3;
-      col += vec3(0.42, 0.52, 0.68) * f * low * 0.16 * u_fog + u_tint * f * low * 0.05 * u_fog * u_level;
+      col += mix(vec3(0.42, 0.52, 0.68), vec3(0.5, 0.3, 0.16), min(u_heat, 1.0)) * f * low * 0.16 * u_fog + u_tint * f * low * 0.05 * u_fog * u_level;
+      if (u_heat > 0.0) {
+        // zhavy kov dycha (pomale kolisani jasu jen na horkych mistech)
+        float glow = smoothstep(0.45, 1.0, base.r - base.b * 0.7);
+        col += base * glow * (0.07 * sin(u_time * 2.3 + uv.x * 9.0) + 0.05 * noise(uv * 14.0 + u_time * 0.8)) * u_heat;
+        // jiskry stoupaji z formy: mrizka bunek ujizdi nahoru, v kazde jedna jiskra, ktera dohasina
+        vec2 a = (uv - u_hot) * vec2(16.0 / 9.0, 1.0);
+        float sp = 0.0;
+        for (int i = 0; i < 3; i++) {
+          float fi = float(i);
+          vec2 n = vec2(16.0 + fi * 5.0, 11.0 + fi * 3.0);           // bunek na jednotku (sirka, vyska)
+          vec2 g = a * n + vec2(0.0, u_time * (0.22 + 0.06 * fi) * n.y + fi * 5.3);
+          vec2 id = floor(g);
+          float h = hash(id + fi * 17.0);
+          if (h > 0.8) {
+            vec2 c = vec2(hash(id + 3.1), hash(id + 7.7)) * 0.6 + 0.2;
+            c.x += 0.2 * sin(u_time * (1.3 + h) + h * 40.0);
+            float d = length((fract(g) - c) / n) * 300.0;             // ~ pixely pri 720p
+            float life = fract(h * 13.0 + u_time * 0.35);
+            float flick = 0.65 + 0.35 * sin(u_time * (17.0 + 9.0 * h) + h * 90.0);
+            sp += (smoothstep(1.6, 0.3, d) + 0.35 * exp(-d * d * 0.08)) * flick * (1.0 - life * life) * (1.0 - 0.3 * fi);
+          }
+        }
+        // jen v uzkem sloupci nad formou, ridnou do vysky
+        float zone = exp(-a.x * a.x * 34.0) * smoothstep(0.04, -0.04, a.y) * exp(a.y * 2.2);
+        col += vec3(1.0, 0.5, 0.16) * sp * zone * 2.0 * u_heat;
+      }
       col += mix(u_tint, vec3(1.0), 0.45) * u_flash * 0.35;
       o = vec4(col, 1.0);
     }`;
@@ -1729,6 +2057,8 @@ globalThis.Reel = (function () {
         gl.uniform1f(u('u_floorZ'), s.floorZ);
         gl.uniform1f(u('u_waveR'), s.waveR);
         gl.uniform1f(u('u_waveA'), s.waveA);
+        gl.uniform1f(u('u_heat'), s.heat || 0);
+        gl.uniform2fv(u('u_hot'), s.hot || [0.5, 0.85]);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
         if (!s.chest) return;
