@@ -57,6 +57,9 @@ const LOOT_NAMES = {
   CHEST_129: 'Glorious Champion Capsule',
 };
 
+// meny maji jmeno vzdy nase: klient u dropu z bedny dava jen "champion" / "cosmetic"
+const CURRENCY_NAME = { CURRENCY_champion: 'Blue Essence', CURRENCY_cosmetic: 'Orange Essence', CURRENCY_mythic: 'Mythic Essence' };
+
 const WALLET = [
   ['CURRENCY_champion',     'Blue Essence'],
   ['CURRENCY_cosmetic',     'Orange Essence'],
@@ -102,6 +105,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function nameOf(item) {
   if (!item) return 'Unknown item';
+  if (CURRENCY_NAME[item.lootId]) return CURRENCY_NAME[item.lootId];
   const meta = lootMetaOf(item);
   return item.itemDesc || item.localizedName || LOOT_NAMES[item.lootId] || meta.name
     || prettify(item.lootName || item.lootId || '');
@@ -708,6 +712,15 @@ async function withBusy(fn) {
   }
 }
 
+/** Which container the Shrine shows for an opened item: a capsule, an orb, or the chest. */
+function containerOf(item) {
+  const id = String((item && item.lootId) || '');
+  const name = item ? nameOf(item) : '';
+  if (/^CHEST_12[89]$/.test(id) || /capsule|egg/i.test(name)) return 'capsule';
+  if (/\borbs?\b/i.test(name)) return 'orb';
+  return 'chest';
+}
+
 async function openChest(lootId, repeat) {
   const item = state.byId.get(lootId);
   const recipe = recipeOfType(lootId, 'OPEN');
@@ -721,7 +734,7 @@ async function openChest(lootId, repeat) {
     showReveal(`Opening: ${nameOf(item)}`, true);
     const res = await craft(recipe.recipeName, ids, times);
     const drops = dropsFrom(res);
-    await revealDrops(drops, null, { reel: true });
+    await revealDrops(drops, null, { reel: true, container: containerOf(item) });
     recordChests(nameOf(item), times, drops);
     logDrops(drops);
   });
@@ -738,7 +751,9 @@ async function openTestChest(count, onlyRare) {
   try {
     showReveal(onlyRare ? 'TEST - jackpot' : `TEST - opening ${count}x`, true);
     const drops = await TestChest.roll(count, onlyRare);
-    await revealDrops(drops, 'TEST - simulated, nothing changed on your account', { reel: true });
+    // testovaci bedna ukaze nahodnou nadobu, at jde videt kazda
+    const container = ['chest', 'capsule', 'orb'][Math.floor(Math.random() * 3)];
+    await revealDrops(drops, 'TEST - simulated, nothing changed on your account', { reel: true, container });
   } catch (err) {
     toast(err.message || String(err), true);
   } finally {
@@ -847,7 +862,11 @@ async function openEverything() {
       $('#reveal-close').hidden = false;
       return;
     }
-    await revealDrops(all, title, { reel: true });
+    // svatyne ukaze nadobu, ktere se otevrelo nejvic
+    const counts = {};
+    for (const p of plan) counts[containerOf(p.item)] = (counts[containerOf(p.item)] || 0) + p.times;
+    const container = Object.keys(counts).sort((x, y) => counts[y] - counts[x])[0];
+    await revealDrops(all, title, { reel: true, container });
     logDrops(all);
   });
 }
@@ -1115,8 +1134,6 @@ const CLEANUP_RULES = [
     note: 'One copy is kept. Also good for rerolls.',
     pick: (i) => (i.type === 'SKIN_RENTAL' && !alreadyOwned(i) ? i.count - 1 : 0) },
 ];
-
-const CURRENCY_NAME = { CURRENCY_champion: 'Blue Essence', CURRENCY_cosmetic: 'Orange Essence', CURRENCY_mythic: 'Mythic Essence' };
 
 function cleanupRules() {
   if (!state.cleanup.rules) {
@@ -2190,7 +2207,7 @@ async function revealDrops(drops, title, opts) {
       await Reel.unlock(winner, host);
     } else {
       // chests open in the style picked in Settings (reels by default)
-      await Reel.open(drops, fillerPool(drops), host);
+      await Reel.open(drops, fillerPool(drops), host, undefined, opts.container);
     }
 
     // several things from chests: after a moment the animation gives way to a summary

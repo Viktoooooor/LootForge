@@ -2261,11 +2261,14 @@ globalThis.Reel = (function () {
     pick() { return this.id; },
   };
 
-  /** Opens chests in the chosen style. The reels pick their own mode by the count. */
-  function open(drops, filler, host, style) {
+  /**
+   * Opens chests in the chosen style. The reels pick their own mode by the count.
+   * `container` = what was opened ('chest' / 'capsule' / 'orb') - the shrine shows that one.
+   */
+  function open(drops, filler, host, style, container) {
     // through the public object, so the tests can see which one ran
     const s = style || Style.pick();
-    if (s === 'shrine') return api.shrine(drops, filler, host);
+    if (s === 'shrine') return api.shrine(drops, filler, host, container);
     if (drops.length === 1) return api.play(drops[0], filler, host);
     if (drops.length <= MAX_ROWS) return api.playMulti(drops, filler, host);
     return api.cascade(drops, host);
@@ -2321,10 +2324,14 @@ globalThis.Reel = (function () {
 
   /*
    * Rendered in Blender (scripts/shrine/), in four pieces the browser puts together:
-   *   intro.webm    the camera flies in between the pillars
+   *   intro.webm    the camera flies in between the pillars (an empty shrine - the container
+   *                 materializes at its end)
    *   loop.webm     the shrine WITHOUT the chest, seamlessly looping while the player plays
    *   chest.webp    the chest alone in 72 turns - drawn over the loop, turned by the mouse
    *   finale.webm   the lid blows off, the camera climbs and the shrine sinks into the dark
+   * The container follows what was opened (SHRINE_MODELS): a capsule and an orb have their own
+   * folder (shrine/capsule/, shrine/orb/) with their turns and their finale, opened over the
+   * shrine without the chest and baked into one video (scripts/shrine/encode.py --bake).
    * Every video holds two layers stacked: the base and the magic light, white, split into
    * channels (R the shrine, G veins tier 1, B veins tier 2+3; the chest's R/G/B = tiers 1/2/3).
    * A WebGL shader tints the magic with the colour of the rarity, switches the vein tiers on
@@ -2336,34 +2343,65 @@ globalThis.Reel = (function () {
    * player as long as it takes - only the fast mode charges and opens it by itself.
    */
   const SHRINE_DIR = 'shrine/';
+  // nadoby: kapsle a orb maji vlastni atlas otoceni a finale; shadow = polomer stinu pod nimi (m)
+  const SHRINE_MODELS = {
+    chest: { shadow: 0.85 },
+    capsule: { shadow: 0.7 },
+    orb: { shadow: 0.8 },
+  };
   // the physics of the chest - the same numbers as the Blender simulation
   const SPIN = {
     drag: 0.010, friction: 1.6, leanK: 90, leanC: 7, leanGain: 0.08, leanMax: 9 * Math.PI / 180,
     lift: 0.018, glow: 0.22, bob: 0.035,
   };
   let shrineAssets = null;
+  const shrineModels = new Map();
   let shrineWarmUntil = 0;
 
-  /** Everything at once, as blob URLs - the loop's jump back must never wait on the network. */
-  function loadShrine() {
+  const shrineGet = async (f) => {
+    const res = await fetch(SHRINE_DIR + f);
+    if (!res.ok) throw new Error(`${f}: ${res.status}`);
+    return res;
+  };
+  const shrineBlob = async (f) => URL.createObjectURL(await (await shrineGet(f)).blob());
+  const shrineImage = (url) => new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('shrine image'));
+    img.src = url;
+  });
+
+  /**
+   * Everything at once, as blob URLs - the loop's jump back must never wait on the network.
+   * A capsule or an orb brings its own turns and finale; the intro and the loop are shared.
+   */
+  function loadShrine(model) {
+    if (model && model !== 'chest' && SHRINE_MODELS[model]) {
+      if (!shrineModels.has(model)) {
+        const p = (async () => {
+          const base = await loadShrine();
+          const dir = `${model}/`;
+          const m = await (await shrineGet(dir + 'model.json')).json();
+          const [finale, chest, magic] = await Promise.all(['finale.webm', 'chest.webp', 'chest-magic.webp'].map((f) => shrineBlob(dir + f)));
+          return {
+            model,
+            meta: { ...base.meta, chest: m.chest, finale: { ...base.meta.finale, ...m.finale } },
+            urls: { ...base.urls, finale },
+            chest: await shrineImage(chest),
+            magic: await shrineImage(magic),
+          };
+        })();
+        p.catch(() => shrineModels.delete(model));
+        shrineModels.set(model, p);
+      }
+      return shrineModels.get(model);
+    }
     if (shrineAssets) return shrineAssets;
-    const get = async (f) => {
-      const res = await fetch(SHRINE_DIR + f);
-      if (!res.ok) throw new Error(`${f}: ${res.status}`);
-      return res;
-    };
-    const blobUrl = async (f) => URL.createObjectURL(await (await get(f)).blob());
-    const image = (url) => new Promise((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error('shrine image'));
-      img.src = url;
-    });
     shrineAssets = (async () => {
-      const meta = await (await get('shrine.json')).json();
+      const meta = await (await shrineGet('shrine.json')).json();
       const [intro, loop, finale, chest, magic] = await Promise.all(
-        ['intro.webm', 'loop.webm', 'finale.webm', 'chest.webp', 'chest-magic.webp'].map(blobUrl));
-      return { meta, urls: { intro, loop, finale }, chest: await image(chest), magic: await image(magic) };
+        ['intro.webm', 'loop.webm', 'finale.webm', 'chest.webp', 'chest-magic.webp'].map(shrineBlob));
+      return { model: 'chest', meta, urls: { intro, loop, finale }, chest: await shrineImage(chest), magic: await shrineImage(magic) };
     })();
     shrineAssets.catch(() => { shrineAssets = null; });
     return shrineAssets;
@@ -2434,6 +2472,7 @@ globalThis.Reel = (function () {
     uniform float u_tanX, u_floorZ, u_waveR, u_waveA;
     uniform float u_heat;
     uniform vec2 u_hot;
+    uniform vec3 u_shadow;          // vyska podstavce, polomer stinu, sila
     float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
     float noise(vec2 p) {
       vec2 i = floor(p), f = fract(p);
@@ -2457,10 +2496,16 @@ globalThis.Reel = (function () {
       vec3 b = textureLod(u_vid, mUV, 3.5).rgb * 0.55 + textureLod(u_vid, mUV, 5.5).rgb * 0.6;
       float env = (m.r + b.r * 1.2) * u_level;
       float veins = (m.g + b.g) * u_v1 + (m.b + b.b) * u_v2;
-      vec3 col = base + u_tint * (env + veins);
-      // the wave runs out over the floor and lights the lines it crosses
       vec2 ndc = vec2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
       vec3 dir = u_camF + u_camR * ndc.x * u_tanX + u_camU * ndc.y * u_tanX / (16.0 / 9.0);
+      // mekky stin pod nadobou na podstavci (svatyne je vyrenderovana bez ni)
+      if (u_shadow.z > 0.0 && dir.z < -0.001) {
+        vec3 p = u_camPos + dir * ((u_shadow.x - u_camPos.z) / dir.z);
+        float r = length(p.xy) / u_shadow.y;
+        base *= 1.0 - u_shadow.z * exp(-r * r * 2.2);
+      }
+      vec3 col = base + u_tint * (env + veins);
+      // the wave runs out over the floor and lights the lines it crosses
       if (dir.z < -0.001 && u_waveA > 0.0) {
         vec3 p = u_camPos + dir * ((u_floorZ - u_camPos.z) / dir.z);
         float d = (length(p.xy) - u_waveR) / 0.45;
@@ -2516,7 +2561,7 @@ globalThis.Reel = (function () {
     out vec4 o;
     uniform sampler2D u_base, u_mag;
     uniform vec4 u_a, u_b;          // the two cells of the atlas: x, y, w, h
-    uniform float u_mix, u_glow, u_light, u_alpha;
+    uniform float u_mix, u_glow, u_light, u_alpha, u_form;
     uniform vec3 u_tint, u_tiers;
     void main() {
       vec2 ua = u_a.xy + v_uv * u_a.zw, ub = u_b.xy + v_uv * u_b.zw;
@@ -2524,7 +2569,10 @@ globalThis.Reel = (function () {
       vec3 m = mix(texture(u_mag, ua).rgb + textureLod(u_mag, ua, 2.5).rgb * 0.8,
                    texture(u_mag, ub).rgb + textureLod(u_mag, ub, 2.5).rgb * 0.8, u_mix);
       vec3 glow = u_tint * dot(m, u_tiers) * u_glow;
-      o = vec4(c.rgb * c.a * u_light + glow, c.a) * u_alpha;
+      // zhmotneni: obrys vzplane v barve, telo se z nej vynori
+      float a = c.a * u_alpha;
+      vec3 form = mix(u_tint, vec3(1.0), 0.35) * u_form * (c.a + textureLod(u_base, ua, 3.0).a * 0.6);
+      o = vec4(c.rgb * a * u_light + glow * u_alpha + form, a);
     }`;
 
   function shrineGL(gl, canvas, assets) {
@@ -2609,6 +2657,7 @@ globalThis.Reel = (function () {
         gl.uniform1f(u('u_waveA'), s.waveA);
         gl.uniform1f(u('u_heat'), s.heat || 0);
         gl.uniform2fv(u('u_hot'), s.hot || [0.5, 0.85]);
+        gl.uniform3fv(u('u_shadow'), s.shadow || [0, 1, 0]);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
         if (!s.chest) return;
@@ -2630,6 +2679,7 @@ globalThis.Reel = (function () {
         gl.uniform1f(v('u_glow'), k.glow);
         gl.uniform1f(v('u_light'), k.light);
         gl.uniform1f(v('u_alpha'), k.alpha == null ? 1 : k.alpha);
+        gl.uniform1f(v('u_form'), k.form || 0);
         gl.uniform3fv(v('u_tint'), s.tint);
         gl.uniform3fv(v('u_tiers'), k.tiers);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -2725,7 +2775,7 @@ globalThis.Reel = (function () {
     });
   }
 
-  function shrine(drops, filler, host) {
+  function shrine(drops, filler, host, container) {
     skipRequested = false;
     const best = bestOf(drops);
     const top = rank(best.rarity);
@@ -2744,13 +2794,16 @@ globalThis.Reel = (function () {
         const gl = typeof canvas.getContext === 'function'
           && canvas.getContext('webgl2', { alpha: false, antialias: false, premultipliedAlpha: true });
         if (!gl) throw new Error('no WebGL2');
-        assets = await Promise.race([loadShrine(), new Promise((_, reject) => setTimeout(() => reject(new Error('shrine timeout')), 12000))]);
+        const timeout = (p) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new Error('shrine timeout')), 12000))]);
+        // nadoba podle otevrene veci; kdyz jeji soubory chybi, otevre se truhla
+        assets = await timeout(loadShrine(container)).catch(() => timeout(loadShrine()));
         gfx = shrineGL(gl, canvas, assets);
       } catch (err) {
         // no files (an old build), no WebGL2, no codec: the reels still work
         return open(drops, filler, host, 'reels');
       }
       const meta = assets.meta;
+      const model = SHRINE_MODELS[assets.model] || SHRINE_MODELS.chest;
       const videos = { intro: makeVideo(assets.urls.intro), loop: makeVideo(assets.urls.loop), finale: makeVideo(assets.urls.finale) };
       videos.loop.loop = true;
       try {
@@ -2774,7 +2827,7 @@ globalThis.Reel = (function () {
       const crop = meta.chest.crop;
       const pivot = cam.project([0, 0, meta.loop.chest_z]);        // the chest's bottom: it leans around it
       const mPerY = pivot[1] - cam.project([0, 0, meta.loop.chest_z + 1])[1];   // one metre up, on the frame
-      const centre = cam.project([0, 0, meta.loop.chest_z + 0.5]);
+      const centre = meta.chest.chest_centre ? meta.chest.chest_centre.slice(0, 2) : cam.project([0, 0, meta.loop.chest_z + 0.5]);
       const rate = Motion.fast ? 1.8 : 1;
       Object.values(videos).forEach((v) => { v.playbackRate = rate; });
 
@@ -2784,6 +2837,7 @@ globalThis.Reel = (function () {
         yaw: 0, omega: 0, prevOmega: 0, lean: 0, leanV: 0, lift: 0, flash: 0,
         burstT: 99, waveT: 99, sunRot: 0, dragging: false, moved: 0, lastX: 0, lastMove: 0,
         lastInput: performance.now(), snapFrom: 0, snapT: 0, dark: 0, running: true, done: false,
+        appear: 0,
       };
       // podkres svatyne (dron, vitr, vzduch kolem tocici se truhly)
       const amb = Sfx.ambience();
@@ -2807,9 +2861,14 @@ globalThis.Reel = (function () {
           sun: finale ? mouthOf(S.video.currentTime) : centre, sunA: bt < 4 ? 1.1 * Math.exp(-bt * 2.4) * (1 + 0.3 * r) : 0, sunRot: S.sunRot,
           // the wave needs the still camera - in the finale the rendered shock ring does its job
           cam, floorZ: meta.loop.floor_z, waveR: wt * 7, waveA: !finale && wt < 4 ? 2.2 * Math.exp(-wt * 1.1) : 0,
-          chest: null,
+          chest: null, shadow: null,
         };
-        if (S.phase === 'loop' || S.phase === 'snap') {
+        // stin pod nadobou: roste s ni, ve finale zmizi s vybuchem (kamera se pak hne a truhla
+        // ma stin vyrenderovany ve svem finale)
+        const ft = finale ? S.video.currentTime : 0;
+        const sh = finale ? (assets.model === 'chest' ? 0 : 1 - smooth((ft - meta.finale.lid) / 0.4)) : smooth(S.appear);
+        if (sh > 0) out.shadow = [meta.loop.chest_z, model.shadow, 0.55 * sh];
+        if (S.phase === 'loop' || S.phase === 'snap' || (S.phase === 'intro' && S.appear > 0)) {
           // the turn: the nearest two of the 72 frames, blended
           const turns = ((S.yaw / (2 * Math.PI)) % 1 + 1) % 1 * atlas.count;
           const i = Math.floor(turns) % atlas.count;
@@ -2820,15 +2879,17 @@ globalThis.Reel = (function () {
             return [c / atlas.cols, row / atlas.rows, 1 / atlas.cols, 1 / atlas.rows];
           };
           // the lean around the chest's foot, the lift and the bob - on the frame, in pixels of 1280 x 720
-          const up = (SPIN.bob * Math.sin(S.t * Math.PI) + S.lift + 0.06 * S.flash) * mPerY;
+          const ap = smooth(S.appear);
+          const up = (SPIN.bob * Math.sin(S.t * Math.PI) + S.lift + 0.06 * S.flash + 0.12 * (1 - ap)) * mPerY;
+          const sc = 0.88 + 0.12 * backOut(S.appear, 1.6);
           const px = (p) => [p[0] * 1280, p[1] * 720];
           const pv = px(pivot);
           const cs = Math.cos(S.lean);
           const sn = Math.sin(S.lean);
           const corner = (x, y) => {
             const [qx, qy] = px([x, y - up]);
-            const dx = qx - pv[0];
-            const dy = qy - pv[1];
+            const dx = (qx - pv[0]) * sc;
+            const dy = (qy - pv[1]) * sc;
             return [(pv[0] + dx * cs - dy * sn) / 1280, (pv[1] + dx * sn + dy * cs) / 720];
           };
           out.chest = {
@@ -2837,6 +2898,7 @@ globalThis.Reel = (function () {
             glow: 1.4 * (1 + speed * SPIN.glow + 2.5 * S.flash),
             light: 1 + 0.25 * S.flash,
             tiers: [r >= 1 ? 1 : 0, r >= 2 ? 1 : 0, r >= 3 ? 1 : 0],
+            alpha: ap, form: 2.4 * (1 - ap) * Math.min(1, S.appear * 5),
           };
         }
         return out;
@@ -2871,6 +2933,14 @@ globalThis.Reel = (function () {
         S.burstT += dt;
         S.waveT += dt;
         S.sunRot += dt * 0.25;
+        // nadoba se zhmotni na konci uvodu (kamera uz skoro stoji), dokonci se ve smycce
+        if (S.appear < 1 && (S.phase !== 'intro' || S.video.currentTime >= S.video.duration - 0.35 * rate)) {
+          if (S.appear === 0) {
+            Sfx.bell(NOTE(19), 1.4, 0.03, 0, { wet: 0.75 });
+            Sfx.bell(NOTE(26), 1.8, 0.018, 0.08, { wet: 0.8, pan: 0.3 });
+          }
+          S.appear = Math.min(1, S.appear + dt / 0.8);
+        }
         // the shrine sinks into the dark (as in render.py) - the drawn fog with it
         if (S.phase === 'finale') S.dark = smooth((S.video.currentTime - 3.2) / 3.0);
         // sama se nabiji a otevira jen v rychlem rezimu - jinak ceka na hrace, i dlouho

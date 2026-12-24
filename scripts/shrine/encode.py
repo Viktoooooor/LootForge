@@ -8,6 +8,14 @@
                              chest-magic.webp   their veins, lossless (lossy WebP would bleed the
                                                 tiers' channels into each other)
   everything             ->  shrine.json   timing, the chest's crop, the mouth track of the finale
+
+  A container model (render.py --model orb|capsule) is packed into its own folder:
+
+    blender -b --factory-startup -P scripts/shrine/encode.py -- --src dist/shrine-models/orb
+            --out public/shrine/orb --meta model.json --only chest,finale --bake dist/shrine-empty
+
+  finale  ->  the shrine's finale without the chest (--bake) with the model's opening (open/) laid
+              over it, baked into one finale.webm - two videos side by side would drift apart
 """
 
 import argparse
@@ -27,6 +35,7 @@ ap.add_argument('--out', required=True)
 ap.add_argument('--quality', default='MEDIUM')
 ap.add_argument('--only', default='')
 ap.add_argument('--meta', default='shrine.json')     # forge: --meta forge.json --only seek,lock,idle
+ap.add_argument('--bake', default='')                # model: svatyne bez truhly, pres jejiz finale se polozi otevreni
 a = ap.parse_args(argv)
 a.src, a.out = os.path.abspath(a.src), os.path.abspath(a.out)
 os.makedirs(a.out, exist_ok=True)
@@ -136,10 +145,55 @@ def sprites():
     return info
 
 
+def save_png(px, path):
+    h, w = px.shape[:2]
+    img = bpy.data.images.new('Bake', w, h, alpha=False)
+    img.colorspace_settings.name = 'Non-Color'      # surova cisla, zadna transformace pri zapisu
+    img.pixels.foreach_set(px.ravel())
+    img.filepath_raw = path
+    img.file_format = 'PNG'
+    img.save()
+    bpy.data.images.remove(img)
+
+
+def bake():
+    """Otevreni modelu (RGBA, rovna alfa) pres finale svatyne bez truhly -> src/finale/."""
+    bg_dir = os.path.join(os.path.abspath(a.bake), 'finale')
+    fg_dir = os.path.join(a.src, 'open')
+    out = os.path.join(a.src, 'finale')
+    os.makedirs(out, exist_ok=True)
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    files = frames(fg_dir, 'base')
+    for i, f in enumerate(files, start=1):
+        fb = load(f)
+        fm = load(os.path.join(fg_dir, f'magic{i:04d}.png'))
+        bb = load(os.path.join(bg_dir, f'base{i:04d}.png'))
+        bm = load(os.path.join(bg_dir, f'magic{i:04d}.png'))
+        al = fb[..., 3:4]
+        base = bb.copy()
+        base[..., :3] = bb[..., :3] * (1 - al) + fb[..., :3] * al
+        # magie je svetlo: model zakryje magii svatyne za sebou a prida svou
+        mag = bm.copy()
+        mag[..., :3] = np.clip(bm[..., :3] * (1 - al) + fm[..., :3], 0, 1)
+        base[..., 3] = mag[..., 3] = 1
+        save_png(base, os.path.join(out, f'base{i:04d}.png'))
+        save_png(mag, os.path.join(out, f'magic{i:04d}.png'))
+        if i % 40 == 0:
+            print('BAKED', i, '/', len(files))
+    # casy finale svatyne, stopa usti z modelu
+    info = json.load(open(os.path.join(bg_dir, 'finale.json')))
+    info['mouth'] = json.load(open(os.path.join(fg_dir, 'open.json')))['mouth']
+    info['model'] = json.load(open(os.path.join(fg_dir, 'open.json'))).get('model')
+    with open(os.path.join(out, 'finale.json'), 'w') as fh:
+        json.dump(info, fh)
+
+
 shots = a.only.split(',') if a.only else ['intro', 'loop', 'finale', 'chest']
 meta_path = os.path.join(a.out, a.meta)
 meta = json.load(open(meta_path)) if os.path.exists(meta_path) else {}
 for shot in shots:
+    if shot == 'finale' and a.bake:
+        bake()
     info = json.load(open(os.path.join(a.src, shot, f'{shot}.json')))
     if shot == 'chest':
         info['atlas'] = sprites()

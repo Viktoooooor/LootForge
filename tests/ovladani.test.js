@@ -11,7 +11,7 @@ const { createEnv, suite, sleep } = require('./harness');
 const t = suite('ovladani');
 const env = createEnv();
 const app = env.load(['reel.js', 'simulator.js', 'app.js'],
-  ['state', 'showReveal', 'closeReveal', 'revealDrops']);
+  ['state', 'showReveal', 'closeReveal', 'revealDrops', 'containerOf']);
 const $ = env.pick;
 const Reel = globalThis.Reel;
 const drop = (name, rarity) => ({ name, img: `/lcu/${name}.jpg`, rarity: rarity || 'DEFAULT', count: 1, type: 'SKIN_RENTAL' });
@@ -103,8 +103,27 @@ const drop = (name, rarity) => ({ name, img: `/lcu/${name}.jpg`, rarity: rarity 
     await run;
     t.ok(called === expected, `styl ${style}, ${Object.keys(opts)[0]} -> ${called}`);
   }
+  // svatyne dostane nadobu podle otevrene veci (truhla / kapsle / orb)
+  let gotContainer = null;
+  const realShrine = Reel.shrine;
+  Reel.shrine = (d, f, h, container) => { gotContainer = container; return Reel.play(d[0], f, h); };
+  env.mem['lootforge.revealStyle'] = 'shrine';
+  app.showReveal('nadoba');
+  await app.revealDrops([drop('Vec')], 'nadoba', { reel: true, container: 'orb' });
+  t.ok(gotContainer === 'orb', `svatyne dostane nadobu z revealDrops (${gotContainer})`);
+  Reel.shrine = realShrine;
   delete env.mem['lootforge.revealStyle'];
   if (fastBefore === undefined) delete env.mem['lootforge.fast']; else env.mem['lootforge.fast'] = fastBefore;
+  const kinds = [
+    [{ lootId: 'CHEST_generic', itemDesc: 'Hextech Chest' }, 'chest'],
+    [{ lootId: 'CHEST_128' }, 'capsule'],
+    [{ lootId: 'CHEST_129' }, 'capsule'],
+    [{ lootId: 'CHEST_9001', itemDesc: 'Prestige Orb' }, 'orb'],
+    [{ lootId: 'CHEST_9002', itemDesc: 'Little Legend Egg' }, 'capsule'],
+    [{ lootId: 'CHEST_9003', itemDesc: 'Masterwork Chest' }, 'chest'],
+  ];
+  t.ok(kinds.every(([item, want]) => app.containerOf(item) === want),
+    'nadoba podle bedny: ' + kinds.map(([item]) => `${item.itemDesc || item.lootId} ${app.containerOf(item)}`).join(', '));
 
   t.section('souhrn');
   // one item: no summary, just the banner

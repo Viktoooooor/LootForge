@@ -6,8 +6,15 @@ All notable changes to LootForge are listed here. The format follows
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-24
+
 ### Added
 
+- **The Shrine shows what you open.** Champion Capsules (and eggs) and orbs
+  get their own containers next to the Hextech Chest: a banded capsule whose
+  top pops off and spins away, and a golden orb whose plates burst apart while
+  its crystal ring turns into a portal and the crystal heart rises. The
+  container now materializes on the pedestal at the end of the flight in.
 - **The Foundry**, the new reroll: a scene rendered in Blender. Your three
   shards drop into three cauldrons, the molten gold runs down channels carved
   into a great stone, joins into one and pours into a card-shaped mould on the
@@ -54,6 +61,8 @@ All notable changes to LootForge are listed here. The format follows
 
 ### Fixed
 
+- Blue Essence from chests and capsules showed up as "champion" in the drops
+  summary; currencies now always carry their proper names.
 - Chests the client leaves unnamed now show their real name and artwork:
   *Champion Capsule* and *Glorious Champion Capsule* instead of "128" and
   "129", and the Hextech Chest gets its picture. Names and images of other
@@ -107,5 +116,6 @@ First public release.
 - Update check: tells you when a newer release is available on GitHub, with a
   Check now button in Settings. It never downloads or installs anything by itself.
 
-[Unreleased]: https://github.com/Viktoooooor/LootForge/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/Viktoooooor/LootForge/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/Viktoooooor/LootForge/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/Viktoooooor/LootForge/releases/tag/v1.0.0

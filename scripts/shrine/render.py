@@ -16,6 +16,14 @@ Every frame gives two images:
   magic####.png   the magic light only, white, split into channels so the browser can tint and
                   switch them:  shrine shots R = shrine magic, G = veins tier 1, B = veins tier 2+3
                                 chest shot   R = veins tier 1, G = tier 2, B = tier 3
+--empty: the shrine with no chest at all (dynamic shrine - the browser puts the container in):
+  the chest is invisible to the camera, to shadows and to reflections; its light in the finale
+  stays, so the shrine still blazes up when the container opens.
+--model capsule|orb: another container instead of the chest (scripts/shrine/containers.py) - for the
+  chest shot (its own atlas) and the open shot:
+  open    1-240   the finale of the container ALONE (transparent, like the chest shot, the finale's
+                  camera) - the browser lays it over the chestless finale
+                  magic R = core and seam, G = veins tier 1, B = veins tier 2+3
 The finale also writes finale.json: where the chest's mouth is on screen in every frame -
 the cards the browser draws fly out of it.
 """
@@ -31,7 +39,8 @@ from mathutils import Vector
 from bpy_extras.object_utils import world_to_camera_view
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from chest import BODY_H, VEIN_GROUPS, build_chest  # noqa: E402
+from chest import BODY_H, HINGE, VEIN_GROUPS, build_chest  # noqa: E402
+from containers import MODELS  # noqa: E402
 from common import collection  # noqa: E402
 from shrine import CHEST_Z, DAIS_TOP, MAGIC, build_shrine, magic  # noqa: E402
 
@@ -39,7 +48,7 @@ FPS = 30
 HOVER = 0.14
 REST_Z = CHEST_Z + HOVER
 IDLE = {'ang': -28.0, 'r': 4.4, 'h': 2.0, 'tz': CHEST_Z + 0.5}
-SHOT_FRAMES = {'intro': 90, 'loop': 90, 'chest': 72, 'finale': 240}
+SHOT_FRAMES = {'intro': 90, 'loop': 90, 'chest': 72, 'finale': 240, 'open': 240}
 # the finale, in seconds from its first frame (the simulation's clock: frame = 1 + 30 t)
 LID = 1.2           # the lid blows off
 LAUNCH = 1.45       # the cards leave the chest
@@ -78,11 +87,14 @@ def orbit(ang, r, h):
 
 # --- the scene ----------------------------------------------------------------
 
-def build_scene(samples, scale):
+def build_scene(samples, scale, model='chest'):
     bpy.ops.wm.read_factory_settings(use_empty=True)
     scene = bpy.context.scene
     col = collection('Shrine')
-    parts = build_chest(col)
+    parts = (MODELS[model] if model != 'chest' else build_chest)(col)
+    parts.setdefault('mouth', BODY_H + 0.05)
+    parts.setdefault('centre', BODY_H / 2)
+    parts.setdefault('light_z', BODY_H - 0.05)
     env = build_shrine(col)
     magic(parts['seam'])
     magic(parts['core'])
@@ -92,7 +104,7 @@ def build_scene(samples, scale):
     inner = magic(bpy.data.objects.new('ChestLight', data))
     col.objects.link(inner)
     inner.parent = parts['root']
-    inner.location = (0, 0, BODY_H - 0.05)
+    inner.location = (0, 0, parts['light_z'])
 
     def light(name, kind, loc, energy, color, size=1.0, target=None, spot=None):
         d = bpy.data.lights.new(name, kind)
@@ -218,6 +230,26 @@ def magic_idle(S, f, phase, level=1.0):
         key(rock, 'location', f, home + Vector((0, 0, 0.12 * math.sin(p + ph))))
 
 
+def lid_pose(parts, t):
+    """(location, rotation) of the part that comes off, at time t of the finale (None = at rest)."""
+    if 'pose' in parts:
+        return parts['pose'](t, LID, FPS)
+    if t is None:
+        return Vector(HINGE), (0, 0, 0)
+    if t < LID:
+        a = (t / LID) ** 1.6
+        return Vector(HINGE), (-math.radians(6 * a * abs(math.sin(t * 29))), 0, 0)
+    return Vector(HINGE), (-math.radians(112 * ease_out_back((t - LID) / 0.45)), 0, 0)
+
+
+def key_lid(parts, f, t):
+    loc, rot = lid_pose(parts, t)
+    key(parts['pivot'], 'location', f, loc)
+    key(parts['pivot'], 'rotation_euler', f, rot)
+    if 'extra' in parts:
+        parts['extra'](f, t, key)
+
+
 def zero_climax(S, f):
     parts, env = S['parts'], S['env']
     for name in ('SeamGlow', 'CoreGlow'):
@@ -225,7 +257,7 @@ def zero_climax(S, f):
     key_socket(env['beam_strength'], f, 0.0)
     key_socket(env['shock_strength'], f, 0.0)
     key(S['chest_light'], 'energy', f, 0.0)
-    key(parts['pivot'], 'rotation_euler', f, (0, 0, 0))
+    key_lid(parts, f, None)
 
 
 def anim_intro(S):
@@ -297,18 +329,16 @@ def anim_finale(S):
         if t < LID:
             a = (t / LID) ** 1.6
             rot = (math.radians(4) * a * wobble(f, 4), math.radians(4) * a * wobble(f, 5), 0)
-            lid = -math.radians(6 * a * abs(math.sin(t * 29)))
             key_socket(seam, f, 0.5 + 25 * a)
             z = REST_Z
         else:
             u = (t - LID) / 0.45
             rot = (0, 0, 0)
-            lid = -math.radians(112 * ease_out_back(u))
             key_socket(seam, f, 0.0)
             z = REST_Z + 0.1 * math.exp(-(t - LID) * 8) * math.cos((t - LID) * 20)
         key(parts['root'], 'location', f, Vector((0, 0, z)))
         key(parts['root'], 'rotation_euler', f, rot)
-        key(parts['pivot'], 'rotation_euler', f, (lid, 0, 0))
+        key_lid(parts, f, t)
         burst = math.exp(-max(0.0, t - LID) * 1.5) if t >= LID else 0.0
         # --- the darkness: the shrine first, the chest's light last ---
         d = ease((t - DARK_FROM) / DARK_LEN)
@@ -340,6 +370,17 @@ def anim_finale(S):
     set_veins(S['parts'], True)
     bpy.context.scene.render.use_motion_blur = True
     bpy.context.scene.render.motion_blur_shutter = 0.4
+
+
+def anim_open(S):
+    """The finale of the container alone: everything else invisible to the camera, transparent."""
+    anim_finale(S)
+    keep = set(chest_objects(S))
+    for o in bpy.context.scene.objects:
+        if o.type in ('MESH', 'CURVE') and o not in keep:
+            o.visible_camera = False
+    bpy.context.scene.render.film_transparent = True
+    S['world_vol'].inputs['Density'].default_value = 0.0
 
 
 def chest_objects(S):
@@ -388,11 +429,12 @@ def build_compositor(scene, out_dir, shot):
     base = rl.outputs['Image']
     for g, img in groups.items():
         base = mix('SUBTRACT', base, img)
-    if shot == 'chest':
+    if shot in ('chest', 'open'):
         sa = ng.nodes.new('CompositorNodeSetAlpha')
         ng.links.new(base, sa.inputs['Image'])
         ng.links.new(rl.outputs['Alpha'], sa.inputs['Alpha'])
         base = sa.outputs['Image']
+    if shot == 'chest':
         chans = (bw(groups['vein1']), bw(groups['vein2']), bw(groups['vein3']))
     else:
         v23 = mix('ADD', groups['vein2'], groups['vein3'])
@@ -407,7 +449,7 @@ def build_compositor(scene, out_dir, shot):
     if hasattr(fo.format, 'media_type'):
         fo.format.media_type = 'IMAGE'
     fo.format.file_format = 'PNG'
-    fo.format.color_mode = 'RGBA' if shot == 'chest' else 'RGB'
+    fo.format.color_mode = 'RGBA' if shot in ('chest', 'open') else 'RGB'
     fo.file_output_items.new('RGBA', 'base')
     fo.file_output_items.new('RGBA', 'magic')
     ng.links.new(base, fo.inputs['base'])
@@ -452,16 +494,23 @@ def main():
     ap.add_argument('--scale', type=int, default=100)
     ap.add_argument('--samples', type=int, default=64)
     ap.add_argument('--save', default='')
+    ap.add_argument('--empty', action='store_true')
+    ap.add_argument('--model', default='chest', choices=['chest'] + sorted(MODELS))
     a = ap.parse_args(argv)
     a.out = os.path.abspath(a.out)      # Blender would read a relative path from its own folder
     os.makedirs(a.out, exist_ok=True)
 
-    scene, S = build_scene(a.samples, a.scale)
-    {'intro': anim_intro, 'loop': anim_loop, 'chest': anim_chest, 'finale': anim_finale}[a.shot](S)
+    scene, S = build_scene(a.samples, a.scale, a.model)
+    {'intro': anim_intro, 'loop': anim_loop, 'chest': anim_chest, 'finale': anim_finale, 'open': anim_open}[a.shot](S)
+    if a.empty and a.shot not in ('chest', 'open'):
+        # dynamicka svatyne: truhla neni vubec (ani stin, ani odraz), jeji svetlo zustava
+        for o in chest_objects(S):
+            o.visible_camera = o.visible_shadow = o.visible_diffuse = False
+            o.visible_glossy = o.visible_transmission = o.visible_volume_scatter = False
     scene.frame_start, scene.frame_end = 1, SHOT_FRAMES[a.shot]
     build_compositor(scene, a.out, a.shot)
 
-    meta = {'shot': a.shot, 'fps': FPS, 'frames': SHOT_FRAMES[a.shot], 'width': 1280, 'height': 720,
+    meta = {'model': a.model, 'shot': a.shot, 'fps': FPS, 'frames': SHOT_FRAMES[a.shot], 'width': 1280, 'height': 720,
             'lens': 34, 'sensor': 36}
     if a.shot == 'chest':
         x0, y0, x1, y1 = chest_crop(scene, S)
@@ -471,11 +520,11 @@ def main():
         r.border_min_x, r.border_max_x = x0, x1
         r.border_min_y, r.border_max_y = 1 - y1, 1 - y0
         meta['crop'] = [round(v, 5) for v in (x0, y0, x1, y1)]
-    if a.shot == 'finale':
+    if a.shot in ('finale', 'open'):
         track = []
         for f in range(1, SHOT_FRAMES['finale'] + 1):
             scene.frame_set(f)
-            mouth = S['parts']['root'].matrix_world @ Vector((0, 0, BODY_H + 0.05))
+            mouth = S['parts']['root'].matrix_world @ Vector((0, 0, S['parts']['mouth']))
             track.append(screen_of(scene, S['cam'], mouth))
         meta['mouth'] = track
         meta['lid'] = LID
@@ -486,7 +535,7 @@ def main():
                       'target': [round(v, 4) for v in S['target'].matrix_world.translation]}
     meta['floor_z'] = round(DAIS_TOP, 4)
     meta['chest_z'] = round(REST_Z, 4)
-    meta['chest_centre'] = screen_of(scene, S['cam'], Vector((0, 0, REST_Z + BODY_H / 2)))
+    meta['chest_centre'] = screen_of(scene, S['cam'], Vector((0, 0, REST_Z + S['parts']['centre'])))
     with open(os.path.join(a.out, f'{a.shot}.json'), 'w') as fh:
         json.dump(meta, fh)
 

@@ -38,6 +38,9 @@ const bare = (lootId, storeItemId) => ({
     'kapsle maji obrazek z hernich dat misto /fe/');
   t.ok(app.imgUrl(bare('CHEST_999')) === '', 'nezname /fe/ = zadny obrazek (ne 404)');
   t.ok(app.nameOf(bare('CHEST_999')) === '999', 'nezname bez dat = jako driv');
+  t.ok(app.nameOf({ ...bare('CURRENCY_champion'), localizedName: 'champion', itemDesc: 'champion' }) === 'Blue Essence',
+    'esence z bedny = Blue Essence, ne "champion" od klienta');
+  t.ok(app.nameOf({ ...bare('CURRENCY_cosmetic'), localizedName: 'cosmetic' }) === 'Orange Essence', 'oranzova esence taky');
   t.ok(!app.isIcon(bare('CHEST_128')) && !app.isIcon(bare('CHEST_generic')), 'kapsle a bedny vyplni kartu jako ostatni bedny (ne male s okrajem)');
 
   t.section('s daty z loot.json');
